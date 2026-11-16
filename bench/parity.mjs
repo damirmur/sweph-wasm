@@ -33,6 +33,19 @@ const out = execFileSync(
 const ref = JSON.parse(out.toString('utf8'));
 const res = await swe.period({ startJd, stepDays, steps, planets });
 
+// positions() пачкой должен совпадать с одиночным position() по каждому id
+// (календарь считает все 12 планет за час одним вызовом).
+const lonMany = new Float64Array(planets.length);
+const speedMany = new Float64Array(planets.length);
+let maxPosDiff = 0;
+for (const jd of [startJd, startJd + 123.456]) {
+	swe.positions(jd, planets, lonMany, speedMany);
+	for (let k = 0; k < planets.length; k++) {
+		const p = swe.position(jd, planets[k]);
+		maxPosDiff = Math.max(maxPosDiff, Math.abs(p.lon - lonMany[k]), Math.abs(p.speed - speedMany[k]));
+	}
+}
+
 if (ref.steps !== steps || ref.n !== planets.length) {
 	throw new Error(`нативная сборка вернула ${ref.steps}×${ref.n}, ожидалось ${steps}×${planets.length}`);
 }
@@ -62,13 +75,14 @@ const report = {
 		lon: maxLon, lonAt: atLon,
 		lat: maxLat, latAt: atLat,
 		speed: maxSpeed, speedAt: atSpeed,
+		positionsVsPosition: maxPosDiff,
 	},
 };
 console.log(JSON.stringify(report, null, 2));
 
 const limit = 1e-9;
-if (maxLon > limit || maxLat > limit || maxSpeed > limit) {
-	console.error(`ПРОВАЛ: расхождение больше ${limit}°`);
+if (maxLon > limit || maxLat > limit || maxSpeed > limit || maxPosDiff > limit) {
+	console.error(`ПРОВАЛ: расхождение больше ${limit}° (positions vs position: ${maxPosDiff})`);
 	process.exit(1);
 }
 console.log('паритет: ok');

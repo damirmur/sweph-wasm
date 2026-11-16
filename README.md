@@ -36,6 +36,10 @@ const res = await swe.period({
 // res.lon / res.lat / res.speed — Float64Array(steps * planets.length)
 ```
 
+Позиции всех планет на одном моменте — `swe.positions(jd, ids, lonOut, speedOut,
+offset)`: один вызов вместо `position()` на каждую планету (так календарь
+считает 12 планет за час).
+
 В Worker — `web/worker.js`: сообщения `init` / `calc` / `cancel`, обратно
 `ready` / `progress` / `done` / `error`.
 

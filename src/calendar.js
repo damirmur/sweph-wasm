@@ -65,18 +65,15 @@ export async function computeCalendar(swe, {
 	const moonEnd = endMs + 72 * HOUR_MS;
 	const stepsH = Math.floor((moonEnd - moonStart) / HOUR_MS) + 1;
 	const n = PLANET_IDS.length;
-	// Позиции по часам считаем через position(jdFromMs(t)), а не bulk-циклом:
+	// Позиции по часам считаем через jdFromMs(t), а не bulk-циклом period():
 	// сервер на каждом шаге делает dateToJulian (целые секунды), и постоянный
 	// шаг 1/24 в bulk-цикле на границе часа иногда сдвигает событие на минуту.
+	// Все 12 планет на час — одной пачкой positions() без объектов {lon,lat,speed}.
 	const hourLon = new Float64Array(stepsH * n);
 	const hourSpeed = new Float64Array(stepsH * n);
 	for (let i = 0; i < stepsH; i++) {
 		const jd = jdFromMs(swe, moonStart + i * HOUR_MS);
-		for (let k = 0; k < n; k++) {
-			const p = swe.position(jd, PLANET_IDS[k]);
-			hourLon[i * n + k] = p.lon;
-			hourSpeed[i * n + k] = p.speed;
-		}
+		swe.positions(jd, PLANET_IDS, hourLon, hourSpeed, i * n);
 	}
 	const at = (idx, id) => {
 		const o = idx * n + PLANET_INDEX.get(id);

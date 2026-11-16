@@ -62,8 +62,10 @@ int astro_period(double jd_start, double step_days, int n_steps,
 	return n_steps;
 }
 
-/* astro_positions — позиции на одном срезе (для уточнения точных аспектов).
- * Та же семантика, что у astro_period с n_steps=1, но без цикла по срезам. */
+/* astro_positions — позиции на одном срезе: пачка планет за один вызов.
+ * Используется и для уточнения точных аспектов (одна планета), и для часового
+ * прохода календаря (все 12 планет за час). Та же семантика, что у
+ * astro_period с n_steps=1, но без цикла по срезам. */
 int astro_positions(double jd_ut, const int32_t *ids, int n_ids,
                     double *lon, double *lat, double *speed) {
 	char serr[256];

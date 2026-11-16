@@ -117,6 +117,39 @@ export async function createSweph(factory, opts = {}) {
 		};
 	}
 
+	// Буферы для пачки планет на одном моменте (календарь: 12 планет за час).
+	// Выделены один раз: часовой проход года — ~8,9 тыс. вызовов, аллокаций 0.
+	const posManyMax = 16;
+	const posManyIdsPtr = mod._malloc(posManyMax * 4);
+	const posManyLatPtr = mod._malloc(posManyMax * 8);
+	const posManyLonPtr = mod._malloc(posManyMax * 8);
+	const posManySpeedPtr = mod._malloc(posManyMax * 8);
+
+	/**
+	 * Позиции пачки планет на одном моменте в готовые массивы: lonOut/speedOut
+	 * получают по ids.length значений с индекса offset. Один переход JS↔wasm
+	 * на момент вместо вызова на каждую планету.
+	 */
+	function positions(jd, ids, lonOut, speedOut, offset = 0) {
+		const n = ids.length;
+		if (n > posManyMax) throw new Error('positions: слишком много планет (' + n + ')');
+		if (offset < 0 || offset + n > lonOut.length || offset + n > speedOut.length) {
+			throw new Error('positions: буфер меньше, чем планет (offset=' + offset + ', n=' + n + ')');
+		}
+		const idsBase = posManyIdsPtr >> 2;
+		const heap32 = mod.HEAP32;
+		for (let i = 0; i < n; i++) heap32[idsBase + i] = ids[i];
+		const r = mod._astro_positions(jd, posManyIdsPtr, n, posManyLonPtr, posManyLatPtr, posManySpeedPtr);
+		if (r < 0) throw new Error('astro_positions: код ' + r);
+		const heap64 = mod.HEAPF64;
+		const lonBase = posManyLonPtr >> 3;
+		const speedBase = posManySpeedPtr >> 3;
+		for (let i = 0; i < n; i++) {
+			lonOut[offset + i] = heap64[lonBase + i];
+			speedOut[offset + i] = heap64[speedBase + i];
+		}
+	}
+
 	/** Номер дома для готовой позиции (синастрия: планеты второй карты в домах первой). */
 	function housePos({ armc, lat, eps, hsys = 'P', lon, planetLat = 0 }) {
 		const code = typeof hsys === 'string' ? hsys.charCodeAt(0) : hsys;
@@ -230,5 +263,5 @@ export async function createSweph(factory, opts = {}) {
 		return { lon, lat, speed, steps, planets: ids };
 	}
 
-	return { version, utcToJd, houses, position, housePos, natal, period, hoursPerDay: HOURS_PER_DAY };
+	return { version, utcToJd, houses, position, positions, housePos, natal, period, hoursPerDay: HOURS_PER_DAY };
 }
