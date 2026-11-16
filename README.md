@@ -40,6 +40,10 @@ const res = await swe.period({
 offset)`: один вызов вместо `position()` на каждую планету (так календарь
 считает 12 планет за час).
 
+Неравномерные моменты (exact-поиски, пакетный Newton) — `swe.positionsSeries(
+jdArr, idsArr)`: `idsArr[i]` — планета для `jdArr[i]`, один переход в wasm на
+всю пачку.
+
 В Worker — `web/worker.js`: сообщения `init` / `calc` / `cancel`, обратно
 `ready` / `progress` / `done` / `error`.
 

@@ -150,6 +150,36 @@ export async function createSweph(factory, opts = {}) {
 		}
 	}
 
+	/**
+	 * Позиции для произвольного набора моментов: jdArr и idsArr одной длины,
+	 * idsArr[i] — планета для jdArr[i]. Один переход в wasm на все точки:
+	 * exact-поиски и часовой проход календаря.
+	 */
+	function positionsSeries(jdArr, idsArr) {
+		const n = jdArr.length;
+		if (!n) return { lon: new Float64Array(0), lat: new Float64Array(0), speed: new Float64Array(0) };
+		if (idsArr.length !== n) throw new Error('positionsSeries: длины jd и ids не совпадают');
+		const jdPtr = mod._malloc(n * 8);
+		const idsPtr = mod._malloc(n * 4);
+		const lonPtr = mod._malloc(n * 8);
+		const latPtr = mod._malloc(n * 8);
+		const speedPtr = mod._malloc(n * 8);
+		try {
+			mod.HEAPF64.set(jdArr, jdPtr >> 3);
+			mod.HEAP32.set(idsArr instanceof Int32Array ? idsArr : Int32Array.from(idsArr), idsPtr >> 2);
+			const r = mod._astro_positions_series(jdPtr, idsPtr, n, lonPtr, latPtr, speedPtr);
+			if (r < 0) throw new Error('astro_positions_series: код ' + (-r));
+			const copy = (ptr) => mod.HEAPF64.slice(ptr >> 3, (ptr >> 3) + n);
+			return { lon: copy(lonPtr), lat: copy(latPtr), speed: copy(speedPtr) };
+		} finally {
+			mod._free(jdPtr);
+			mod._free(idsPtr);
+			mod._free(lonPtr);
+			mod._free(latPtr);
+			mod._free(speedPtr);
+		}
+	}
+
 	/** Номер дома для готовой позиции (синастрия: планеты второй карты в домах первой). */
 	function housePos({ armc, lat, eps, hsys = 'P', lon, planetLat = 0 }) {
 		const code = typeof hsys === 'string' ? hsys.charCodeAt(0) : hsys;
@@ -263,5 +293,5 @@ export async function createSweph(factory, opts = {}) {
 		return { lon, lat, speed, steps, planets: ids };
 	}
 
-	return { version, utcToJd, houses, position, positions, housePos, natal, period, hoursPerDay: HOURS_PER_DAY };
+	return { version, utcToJd, houses, position, positions, positionsSeries, housePos, natal, period, hoursPerDay: HOURS_PER_DAY };
 }

@@ -483,10 +483,124 @@ export function scanPeriod({ positions, ctx }) {
 	return { events, tasks };
 }
 
+/**
+ * Пакетный Newton для exact: все задания идут одним positionsSeries на
+ * итерацию, поэтому тысячи событий — это ~7 вызовов wasm, а не десятки тысяч.
+ * Семантика повторяет findExact(refine='newton'), включая откат на золотое
+ * сечение для вырожденных случаев.
+ */
+function resolveExactNewtonBatch(swe, tasks, { startMs, endMs, halfWindowMs, timeZone, onProgress }) {
+	const n = tasks.length;
+	const work = new Array(n);
+	const jd = new Float64Array(n);
+	const ids = new Int32Array(n);
+	const activeIdx = new Int32Array(n);
+
+	for (let i = 0; i < n; i++) {
+		const task = tasks[i];
+		work[i] = {
+			task,
+			approxMs: task.min_ms,
+			approxJd: task.min_jd,
+			lo: task.min_ms - halfWindowMs,
+			hi: task.min_ms + halfWindowMs,
+			t: task.min_ms,
+			target: 0,
+			startOrb: 0,
+			active: true,
+			fallback: false,
+		};
+		jd[i] = task.min_jd;
+		ids[i] = task.transit_id;
+	}
+
+	let res = swe.positionsSeries(jd, ids);
+	for (let i = 0; i < n; i++) {
+		const w = work[i];
+		const task = w.task;
+		const signed = normalizeSigned(res.lon[i] - task.natal_lon);
+		w.target = Math.abs(normalizeSigned(signed + task.angle)) < Math.abs(normalizeSigned(signed - task.angle))
+			? -task.angle
+			: task.angle;
+		w.startOrb = Math.abs(getShortestDiff(res.lon[i], task.natal_lon) - task.angle);
+	}
+
+	for (let iter = 0; iter < 6; iter++) {
+		let m = 0;
+		for (let i = 0; i < n; i++) {
+			const w = work[i];
+			if (!w.active) continue;
+			jd[m] = w.approxJd + (w.t - w.approxMs) / 86400000;
+			ids[m] = w.task.transit_id;
+			activeIdx[m] = i;
+			m++;
+		}
+		if (!m) break;
+		res = swe.positionsSeries(jd.subarray(0, m), ids.subarray(0, m));
+		for (let k = 0; k < m; k++) {
+			const w = work[activeIdx[k]];
+			const task = w.task;
+			const f = normalizeSigned(res.lon[k] - task.natal_lon) - w.target;
+			const df = res.speed[k] / 86400000;
+			if (!Number.isFinite(df) || Math.abs(df) < 1e-12) {
+				w.active = false;
+				continue;
+			}
+			const next = w.t - f / df;
+			if (next < w.lo || next > w.hi) {
+				w.active = false;
+				continue;
+			}
+			w.t = next;
+			if (Math.abs(f) < 1e-7) w.active = false;
+		}
+	}
+
+	// Финальные орбы — одной пачкой; откат на золотое сечение только там,
+	// где Ньютон ушёл на соседнюю ветку (редкие станции/границы).
+	for (let i = 0; i < n; i++) {
+		jd[i] = work[i].approxJd + (work[i].t - work[i].approxMs) / 86400000;
+		ids[i] = work[i].task.transit_id;
+	}
+	res = swe.positionsSeries(jd, ids);
+	const events = [];
+	for (let i = 0; i < n; i++) {
+		const w = work[i];
+		const task = w.task;
+		const orb = Math.abs(getShortestDiff(res.lon[i], task.natal_lon) - task.angle);
+		if (orb > w.startOrb) {
+			w.fallback = true;
+			continue;
+		}
+		const ms = Math.round(w.t);
+		if (ms >= startMs && ms <= endMs) {
+			const cfg = { name: aspectName(task.angle), angle: task.angle };
+			events.push(makeEvent(ms, task.transit_id, task.natal_id, cfg, orb, 'exact', timeZone));
+		}
+		if (onProgress && ((i + 1) % 32 === 0 || i + 1 === n)) {
+			onProgress({ done: i + 1, total: n });
+		}
+	}
+	for (let i = 0; i < n; i++) {
+		const w = work[i];
+		if (!w.fallback) continue;
+		const task = w.task;
+		const exact = findExact(swe, task.transit_id, task.natal_lon, task.angle, w.approxJd, w.approxMs, halfWindowMs, 'newton');
+		if (exact.ms >= startMs && exact.ms <= endMs) {
+			const cfg = { name: aspectName(task.angle), angle: task.angle };
+			events.push(makeEvent(exact.ms, task.transit_id, task.natal_id, cfg, exact.orb, 'exact', timeZone));
+		}
+	}
+	return { events, calls: n };
+}
+
 /** Уточнение exact по заданиям scanPeriod. */
 export function resolveExactTasks(swe, tasks, {
-	startMs, endMs, halfWindowMs = 0, refine = 'golden', timeZone = 'UTC', onProgress = null,
+	startMs, endMs, halfWindowMs = 0, refine = 'golden', timeZone = 'UTC', onProgress = null, batch = true,
 }) {
+	if (refine === 'newton' && batch && tasks.length > 1 && typeof swe.positionsSeries === 'function') {
+		return resolveExactNewtonBatch(swe, tasks, { startMs, endMs, halfWindowMs, timeZone, onProgress });
+	}
 	const events = [];
 	let calls = 0;
 	for (let i = 0; i < tasks.length; i++) {
@@ -572,6 +686,7 @@ export async function computeNatalPeriod(swe, {
 	refine = 'golden',
 	houses = true,
 	chunkSteps = null,
+	batchExact = true,
 	onProgress = null,
 	signal = null,
 }) {
@@ -605,7 +720,7 @@ export async function computeNatalPeriod(swe, {
 	const tExact = performance.now();
 	const exact = resolveExactTasks(swe, scan.tasks, {
 		startMs: ctx.startMs, endMs: ctx.endMs,
-		halfWindowMs: ctx.halfWindowMs, refine, timeZone,
+		halfWindowMs: ctx.halfWindowMs, refine, timeZone, batch: batchExact,
 		onProgress: onProgress ? (p) => onProgress({ phase: 'exact', ...p }) : null,
 	});
 	prof.exact = performance.now() - tExact;

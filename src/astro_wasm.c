@@ -62,6 +62,30 @@ int astro_period(double jd_start, double step_days, int n_steps,
 	return n_steps;
 }
 
+/* astro_positions_series — позиции для произвольного набора моментов.
+ * jd[i] — юлианская дата, ids[i] — планета именно для этой точки (по одной
+ * на точку, поэтому можно смешивать планеты и неравномерные даты).
+ * Нужен, чтобы отдать тысячи точек exact-поисков или часовой проход
+ * календаря одним переходом JS↔wasm. Возвращает n или -(i+1) на сбое. */
+int astro_positions_series(const double *jd, const int32_t *ids, int n,
+                           double *lon, double *lat, double *speed) {
+	char serr[256];
+	int i;
+	for (i = 0; i < n; i++) {
+		double xx[6];
+		int32_t r;
+		serr[0] = '\0';
+		r = swe_calc_ut(jd[i], ids[i], SEFLG_SWIEPH | SEFLG_SPEED, xx, serr);
+		if (r < 0) {
+			return -(i + 1);
+		}
+		lon[i] = xx[0];
+		lat[i] = xx[1];
+		speed[i] = xx[3];
+	}
+	return n;
+}
+
 /* astro_positions — позиции на одном срезе: пачка планет за один вызов.
  * Используется и для уточнения точных аспектов (одна планета), и для часового
  * прохода календаря (все 12 планет за час). Та же семантика, что у

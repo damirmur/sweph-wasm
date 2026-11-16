@@ -8,7 +8,7 @@ Swiss Ephemeris 2.10.03 в WebAssembly: bulk-расчёты периодов д�
 | Путь | Что |
 |---|---|
 | `third_party/swisseph/` | 9 `.c` из upstream `v2.10.3final` + `include/*.h` (не менять вручную) |
-| `src/astro_wasm.c` | C-обёртка: `astro_init`, `astro_utc_to_jd`, `astro_period`, `astro_positions`, `astro_house_pos`, `astro_natal`, `astro_houses`, `astro_version` |
+| `src/astro_wasm.c` | C-обёртка: `astro_init`, `astro_utc_to_jd`, `astro_period`, `astro_positions`, `astro_positions_series`, `astro_house_pos`, `astro_natal`, `astro_houses`, `astro_version` |
 | `src/sweph.js` | ES-обёртка: память, пачки, прогресс, отмена, типизированные массивы |
 | `src/astro.js` | прикладной слой: натал, синастрия, natal-period, аспекты, баланс, дома |
 | `src/calendar.js` | календарь: ингрессии, станции, аспекты, лунные дни, Луна без курса |

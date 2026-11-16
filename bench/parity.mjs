@@ -46,6 +46,21 @@ for (const jd of [startJd, startJd + 123.456]) {
 	}
 }
 
+// positionsSeries: неравномерные моменты и разные планеты в одной пачке.
+const jdSeries = new Float64Array([startJd, startJd + 123.456, startJd + 400.5]);
+const idSeries = new Int32Array([0, 1, 12]);
+const seriesRes = swe.positionsSeries(jdSeries, idSeries);
+let maxSeriesDiff = 0;
+for (let i = 0; i < jdSeries.length; i++) {
+	const p = swe.position(jdSeries[i], idSeries[i]);
+	maxSeriesDiff = Math.max(
+		maxSeriesDiff,
+		Math.abs(p.lon - seriesRes.lon[i]),
+		Math.abs(p.lat - seriesRes.lat[i]),
+		Math.abs(p.speed - seriesRes.speed[i]),
+	);
+}
+
 if (ref.steps !== steps || ref.n !== planets.length) {
 	throw new Error(`нативная сборка вернула ${ref.steps}×${ref.n}, ожидалось ${steps}×${planets.length}`);
 }
@@ -76,13 +91,14 @@ const report = {
 		lat: maxLat, latAt: atLat,
 		speed: maxSpeed, speedAt: atSpeed,
 		positionsVsPosition: maxPosDiff,
+		positionsSeriesVsPosition: maxSeriesDiff,
 	},
 };
 console.log(JSON.stringify(report, null, 2));
 
 const limit = 1e-9;
-if (maxLon > limit || maxLat > limit || maxSpeed > limit || maxPosDiff > limit) {
-	console.error(`ПРОВАЛ: расхождение больше ${limit}° (positions vs position: ${maxPosDiff})`);
+if (maxLon > limit || maxLat > limit || maxSpeed > limit || maxPosDiff > limit || maxSeriesDiff > limit) {
+	console.error(`ПРОВАЛ: расхождение больше ${limit}° (positions vs position: ${maxPosDiff}, series: ${maxSeriesDiff})`);
 	process.exit(1);
 }
 console.log('паритет: ok');

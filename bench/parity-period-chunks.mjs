@@ -88,11 +88,16 @@ const exact = resolveExactTasks(swe, scan.tasks, {
 	startMs: ctx.startMs, endMs: ctx.endMs,
 	halfWindowMs: ctx.halfWindowMs, refine: 'newton', timeZone: 'UTC',
 });
+const exactSeq = resolveExactTasks(swe, scan.tasks, {
+	startMs: ctx.startMs, endMs: ctx.endMs,
+	halfWindowMs: ctx.halfWindowMs, refine: 'newton', timeZone: 'UTC', batch: false,
+});
 const got = {
 	natal: partsOut[0].natal,
 	transits: series,
 	aspects: sortPeriodEvents(scan.events.concat(exact.events)),
 };
+const gotSeq = sortPeriodEvents(scan.events.concat(exactSeq.events));
 
 // ── сравнение ─────────────────────────────────────────────────────────────
 const fails = [];
@@ -127,6 +132,15 @@ if (wa.length !== ga.length) fails.push(`событий: ${ga.length} != ${wa.le
 for (let i = 0; i < Math.min(wa.length, ga.length); i++) {
 	if (key(wa[i]) !== key(ga[i])) {
 		fails.push(`событие[${i}]: ${key(ga[i])} != ${key(wa[i])}`);
+		break;
+	}
+}
+// Пакетный Newton должен совпадать с последовательным в точности.
+const gs = [...gotSeq].sort((x, y) => key(x).localeCompare(key(y)));
+if (gs.length !== ga.length) fails.push(`batch/seq событий: ${ga.length} != ${gs.length}`);
+for (let i = 0; i < Math.min(gs.length, ga.length); i++) {
+	if (key(gs[i]) !== key(ga[i]) || !Object.is(gs[i].orb, ga[i].orb)) {
+		fails.push(`batch/seq[${i}]: ${key(ga[i])} orb ${ga[i].orb} != ${key(gs[i])} orb ${gs[i].orb}`);
 		break;
 	}
 }
