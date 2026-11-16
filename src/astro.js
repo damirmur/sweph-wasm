@@ -326,87 +326,84 @@ export function computeSynastry(swe, {
 }
 
 /**
- * Натальная карта + транзиты за период (ComputeNatalPeriod).
- *
- * @param {object} swe — обёртка createSweph
- * @param {object} p
- * @param {{jd:number, lat:number, lon:number, hsys?:string}} p.natal
- * @param {number} p.startJd
- * @param {number} p.endJd
- * @param {number} [p.stepHours=24]
- * @param {number[]} [p.transitPlanets]
- * @param {number} [p.maxOrb=1]
- * @param {number[]} [p.aspectAngles]
- * @param {string} [p.timeZone='UTC']
- * @returns {{natal:object, transits:{date:string[],planets:Object}, aspects:object[]}}
+ * Контекст периода: шаги, срезы, натальные долготы и конфиги аспектов.
+ * Общий для последовательного расчёта и параллельного (воркеры + main).
  */
-export async function computeNatalPeriod(swe, {
-	natal: natalInput,
-	startJd, endJd, startMs, stepHours = 24,
+export function periodContext({
+	natal, startJd, endJd, startMs, stepHours = 24,
 	transitPlanets = DEFAULT_TRANSIT_PLANETS,
-	maxOrb = 1,
-	aspectAngles = MAJOR_ASPECT_ANGLES,
-	timeZone = 'UTC',
-	refine = 'golden',
-	houses = true,
+	maxOrb = 1, aspectAngles = MAJOR_ASPECT_ANGLES,
+	timeZone = 'UTC', msFromJd: toMs = null,
 }) {
-	const prof = { natal: 0, positions: 0, loop: 0, exact: 0, exactCalls: 0 };
-	const tNatal = performance.now();
-	const natal = computeNatal(swe, { ...natalInput, houses });
-	prof.natal = performance.now() - tNatal;
-	const cusps = natal.cusps;
-	const natalLons = natal.planets.map((p) => p.lon);
-	const natalIDs = natal.planets.map((p) => p.id);
-	const cfgs = aspectConfigs(aspectAngles, maxOrb);
 	const stepDays = stepHours / 24;
 	const steps = Math.floor((endJd - startJd) / stepDays + 1e-9) + 1;
 	if (steps < 1) throw new Error('natal-period: пустой период');
+	const stepMs = stepHours * 3600 * 1000;
+	const startMsVal = Number.isFinite(startMs) ? startMs : (toMs ? toMs(startJd) : 0);
+	const points = (natal.planets || []).map((p) => (Array.isArray(p)
+		? { id: Number(p[0]), lon: Number(p[1][0]) }
+		: { id: p.id, lon: p.lon }));
+	return {
+		stepDays,
+		steps,
+		stepMs,
+		startMs: startMsVal,
+		endMs: startMsVal + (steps - 1) * stepMs,
+		halfWindowMs: stepMs,
+		nT: transitPlanets.length,
+		transitPlanets: Array.from(transitPlanets),
+		natalIDs: points.map((p) => p.id),
+		natalLons: points.map((p) => p.lon),
+		cfgs: aspectConfigs(aspectAngles, maxOrb),
+		maxOrb,
+		timeZone,
+	};
+}
 
+/** Ряды транзитов (date + [lon, speed, house]) из готовых позиций. */
+export function buildPeriodSeries({
+	positions, startMs, stepMs, transitPlanets, timeZone = 'UTC', cusps = null,
+}) {
+	const steps = positions.steps;
+	const nT = transitPlanets.length;
 	const series = { date: [], planets: {} };
-	const seriesRows = transitPlanets.map((id) => {
+	const rows = transitPlanets.map((id) => {
 		const key = String(id);
 		series.planets[key] = [];
 		return series.planets[key];
 	});
+	for (let slice = 0; slice < steps; slice++) {
+		const sliceMs = startMs + slice * stepMs;
+		series.date.push(formatRFC3339(sliceMs, timeZone));
+		for (let i = 0; i < nT; i++) {
+			const off = slice * nT + i;
+			const lon = positions.lon[off];
+			rows[i].push([lon, positions.speed[off], houseOfLongitude(lon, cusps)]);
+		}
+	}
+	return series;
+}
 
-	const tPos = performance.now();
-	const positions = await swe.period({ startJd, stepDays, steps, planets: transitPlanets, chunkSteps: steps });
-	prof.positions = performance.now() - tPos;
-	const nT = transitPlanets.length;
-
-	const startMsVal = startMs ?? msFromJd(swe, startJd);
-	const stepMs = stepHours * 3600 * 1000;
-
+/**
+ * Проход по срезам: входы/выходы аспектов и задания на уточнение exact.
+ * Сам exact не считает — задания можно раздать воркерам.
+ */
+export function scanPeriod({ positions, ctx }) {
+	const {
+		steps, stepMs, startMs, startJd, stepDays, nT,
+		transitPlanets, natalIDs, natalLons, cfgs, maxOrb, timeZone,
+	} = ctx;
 	// Плоский массив состояний: строковые ключи в Map на 1,3 млн итераций
 	// съедают больше времени, чем сам расчёт. Индекс — (tid*16+ni)*256+angle.
 	const stateSlots = [];
 	const usedStates = [];
 	const events = [];
-
-	const halfWindowMs = stepHours * 3600 * 1000;
-
-	const tLoop = performance.now();
+	const tasks = [];
 	for (let slice = 0; slice < steps; slice++) {
-		const sliceMs = startMsVal + slice * stepMs;
-		const transitLons = new Array(nT);
-		const transitSpeeds = new Array(nT);
-		for (let i = 0; i < nT; i++) {
-			transitLons[i] = positions.lon[slice * nT + i];
-			transitSpeeds[i] = positions.speed[slice * nT + i];
-		}
-
-		series.date.push(formatRFC3339(sliceMs, timeZone));
-		for (let i = 0; i < nT; i++) {
-			seriesRows[i].push([
-				transitLons[i],
-				transitSpeeds[i],
-				houseOfLongitude(transitLons[i], cusps),
-			]);
-		}
-
+		const sliceMs = startMs + slice * stepMs;
 		for (let ti = 0; ti < nT; ti++) {
 			const tid = transitPlanets[ti];
-			const lt = transitLons[ti];
+			const lt = positions.lon[slice * nT + ti];
 			for (let ni = 0; ni < natalIDs.length; ni++) {
 				const nid = natalIDs[ni];
 				const ln = natalLons[ni];
@@ -416,7 +413,7 @@ export async function computeNatalPeriod(swe, {
 					const key = (tid * 16 + ni) * 256 + cfg.angle;
 					let st = stateSlots[key];
 					if (!st) {
-						st = { transitID: tid, natalID: nid, natalLon: ln, cfg, inside: false, hasMin: false };
+						st = { transitID: tid, natalID: nid, natalLon: ln, angle: cfg.angle, inside: false, hasMin: false };
 						stateSlots[key] = st;
 						usedStates.push(st);
 					}
@@ -456,13 +453,10 @@ export async function computeNatalPeriod(swe, {
 						if (d !== st.prevD) f = (maxOrb - st.prevD) / (d - st.prevD);
 						const xt = st.prevMs + f * (sliceMs - st.prevMs);
 						if (st.hasMin) {
-							const tEx = performance.now();
-							prof.exactCalls++;
-							const exact = findExact(swe, tid, ln, cfg.angle, st.minJd, st.minMs, halfWindowMs, refine);
-							prof.exact += performance.now() - tEx;
-							if (exact.ms >= startMsVal && exact.ms <= startMsVal + (steps - 1) * stepMs) {
-								events.push(makeEvent(exact.ms, tid, nid, cfg, exact.orb, 'exact', timeZone));
-							}
+							tasks.push({
+								transit_id: tid, natal_id: nid, natal_lon: ln, angle: cfg.angle,
+								min_jd: st.minJd, min_ms: st.minMs,
+							});
 						}
 						events.push(makeEvent(xt, tid, nid, cfg, maxOrb, 'leave', timeZone));
 						st.inside = false;
@@ -477,20 +471,152 @@ export async function computeNatalPeriod(swe, {
 			}
 		}
 	}
-
-	prof.loop = performance.now() - tLoop;
 	// Эпизоды, не закрывшиеся к концу периода.
-	const endMs = startMsVal + (steps - 1) * stepMs;
 	for (const st of usedStates) {
 		if (st.inside && st.hasMin) {
-			const exact = findExact(swe, st.transitID, st.natalLon, st.cfg.angle, st.minJd, st.minMs, halfWindowMs, refine);
-			if (exact.ms >= startMsVal && exact.ms <= endMs) {
-				events.push(makeEvent(exact.ms, st.transitID, st.natalID, st.cfg, exact.orb, 'exact', timeZone));
-			}
+			tasks.push({
+				transit_id: st.transitID, natal_id: st.natalID, natal_lon: st.natalLon,
+				angle: st.angle, min_jd: st.minJd, min_ms: st.minMs,
+			});
 		}
 	}
+	return { events, tasks };
+}
 
-	return { natal: toNatalData(natal), transits: series, aspects: events, profile: prof };
+/** Уточнение exact по заданиям scanPeriod. */
+export function resolveExactTasks(swe, tasks, {
+	startMs, endMs, halfWindowMs = 0, refine = 'golden', timeZone = 'UTC', onProgress = null,
+}) {
+	const events = [];
+	let calls = 0;
+	for (let i = 0; i < tasks.length; i++) {
+		const task = tasks[i];
+		const exact = findExact(swe, task.transit_id, task.natal_lon, task.angle, task.min_jd, task.min_ms, halfWindowMs, refine);
+		calls++;
+		if (exact.ms >= startMs && exact.ms <= endMs) {
+			const cfg = { name: aspectName(task.angle), angle: task.angle };
+			events.push(makeEvent(exact.ms, task.transit_id, task.natal_id, cfg, exact.orb, 'exact', timeZone));
+		}
+		if (onProgress && ((i + 1) % 32 === 0 || i + 1 === tasks.length)) {
+			onProgress({ done: i + 1, total: tasks.length });
+		}
+	}
+	return { events, calls };
+}
+
+/** Стабильный порядок событий по дате (данные воркеров приходят не по порядку). */
+export function sortPeriodEvents(events) {
+	return events.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+
+/**
+ * Позиции + ряды транзитов для одного куска периода (задача воркера).
+ * Exact здесь не считается: задания собирает scanPeriod по всему периоду,
+ * поэтому границы кусков не влияют на события.
+ */
+export async function computePeriodChunk(swe, {
+	natal: natalInput, startJd, endJd, startMs, stepHours = 24,
+	transitPlanets = DEFAULT_TRANSIT_PLANETS, timeZone = 'UTC', houses = true,
+	chunkSteps = 256, onProgress = null, signal = null,
+}) {
+	const natal = computeNatal(swe, { ...natalInput, houses });
+	const ctx = periodContext({
+		natal, startJd, endJd, startMs, stepHours, transitPlanets,
+		msFromJd: (jd) => msFromJd(swe, jd),
+	});
+	const positions = await swe.period({
+		startJd, stepDays: ctx.stepDays, steps: ctx.steps, planets: transitPlanets,
+		chunkSteps, onProgress, signal,
+	});
+	const series = buildPeriodSeries({
+		positions, startMs: ctx.startMs, stepMs: ctx.stepMs,
+		transitPlanets, timeZone, cusps: natal.cusps,
+	});
+	return {
+		natal: toNatalData(natal),
+		series,
+		lon: positions.lon,
+		speed: positions.speed,
+		steps: positions.steps,
+		startMs: ctx.startMs,
+		stepMs: ctx.stepMs,
+		endMs: ctx.endMs,
+	};
+}
+
+/**
+ * Натальная карта + транзиты за период (ComputeNatalPeriod).
+ *
+ * @param {object} swe — обёртка createSweph
+ * @param {object} p
+ * @param {{jd:number, lat:number, lon:number, hsys?:string}} p.natal
+ * @param {number} p.startJd
+ * @param {number} p.endJd
+ * @param {number} [p.stepHours=24]
+ * @param {number[]} [p.transitPlanets]
+ * @param {number} [p.maxOrb=1]
+ * @param {number[]} [p.aspectAngles]
+ * @param {string} [p.timeZone='UTC']
+ * @param {number} [p.chunkSteps] — размер пачки positions (прогресс/отмена)
+ * @param {(p:{done:number,total:number})=>void} [p.onProgress]
+ * @param {AbortSignal} [p.signal]
+ * @returns {{natal:object, transits:{date:string[],planets:Object}, aspects:object[]}}
+ */
+export async function computeNatalPeriod(swe, {
+	natal: natalInput,
+	startJd, endJd, startMs, stepHours = 24,
+	transitPlanets = DEFAULT_TRANSIT_PLANETS,
+	maxOrb = 1,
+	aspectAngles = MAJOR_ASPECT_ANGLES,
+	timeZone = 'UTC',
+	refine = 'golden',
+	houses = true,
+	chunkSteps = null,
+	onProgress = null,
+	signal = null,
+}) {
+	const prof = { natal: 0, positions: 0, loop: 0, exact: 0, exactCalls: 0 };
+	const tNatal = performance.now();
+	const natal = computeNatal(swe, { ...natalInput, houses });
+	prof.natal = performance.now() - tNatal;
+
+	const ctx = periodContext({
+		natal, startJd, endJd, startMs, stepHours, transitPlanets,
+		maxOrb, aspectAngles, timeZone, msFromJd: (jd) => msFromJd(swe, jd),
+	});
+
+	const tPos = performance.now();
+	const positions = await swe.period({
+		startJd, stepDays: ctx.stepDays, steps: ctx.steps, planets: transitPlanets,
+		chunkSteps: chunkSteps ?? ctx.steps,
+		onProgress: onProgress ? (p) => onProgress({ phase: 'positions', ...p }) : null,
+		signal,
+	});
+	prof.positions = performance.now() - tPos;
+
+	const tLoop = performance.now();
+	const series = buildPeriodSeries({
+		positions, startMs: ctx.startMs, stepMs: ctx.stepMs,
+		transitPlanets, timeZone, cusps: natal.cusps,
+	});
+	const scan = scanPeriod({ positions, ctx });
+	prof.loop = performance.now() - tLoop;
+
+	const tExact = performance.now();
+	const exact = resolveExactTasks(swe, scan.tasks, {
+		startMs: ctx.startMs, endMs: ctx.endMs,
+		halfWindowMs: ctx.halfWindowMs, refine, timeZone,
+		onProgress: onProgress ? (p) => onProgress({ phase: 'exact', ...p }) : null,
+	});
+	prof.exact = performance.now() - tExact;
+	prof.exactCalls = exact.calls;
+
+	return {
+		natal: toNatalData(natal),
+		transits: series,
+		aspects: sortPeriodEvents(scan.events.concat(exact.events)),
+		profile: prof,
+	};
 }
 
 // Точный момент аспекта. Сервер ищет минимум |орб| золотым сечением (20 вызовов

@@ -19,6 +19,7 @@ Swiss Ephemeris 2.10.03 в WebAssembly: bulk-расчёты периодов д�
 | `bench/parity-astro.mjs` | клиентский слой vs golden-фикстуры astro3d-e2e |
 | `bench/parity-calendar.mjs` | календарь vs golden `calendar-november` |
 | `bench/parity-calendar-year.mjs` | год клиента vs сервер (2030) |
+| `bench/parity-period-chunks.mjs` | кусочный период (воркеры) vs последовательный |
 | `bench/native_cli.c` | нативный CLI для паритета |
 
 ## Сборка и проверка
@@ -30,6 +31,7 @@ node bench/parity.mjs        # max |Δ| wasm vs native, порог 1e-9°
 node bench/parity-astro.mjs  # клиентский слой vs golden-фикстуры astro3d-e2e
 node bench/parity-calendar.mjs      # календарь vs golden-фикстура
 node bench/parity-calendar-year.mjs # год клиента vs сервер
+node bench/parity-period-chunks.mjs  # кусочный период vs последовательный
 node bench/bench.mjs         # замеры в Chromium (нужен playwright)
 ```
 
