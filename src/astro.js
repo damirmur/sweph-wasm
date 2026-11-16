@@ -564,12 +564,14 @@ function resolveExactNewtonBatch(swe, tasks, { startMs, endMs, halfWindowMs, tim
 	}
 	res = swe.positionsSeries(jd, ids);
 	const events = [];
+	let fallbacks = 0;
 	for (let i = 0; i < n; i++) {
 		const w = work[i];
 		const task = w.task;
 		const orb = Math.abs(getShortestDiff(res.lon[i], task.natal_lon) - task.angle);
 		if (orb > w.startOrb) {
 			w.fallback = true;
+			fallbacks++;
 			continue;
 		}
 		const ms = Math.round(w.t);
@@ -591,7 +593,7 @@ function resolveExactNewtonBatch(swe, tasks, { startMs, endMs, halfWindowMs, tim
 			events.push(makeEvent(exact.ms, task.transit_id, task.natal_id, cfg, exact.orb, 'exact', timeZone));
 		}
 	}
-	return { events, calls: n };
+	return { events, calls: n, fallbacks };
 }
 
 /** Уточнение exact по заданиям scanPeriod. */
@@ -615,7 +617,7 @@ export function resolveExactTasks(swe, tasks, {
 			onProgress({ done: i + 1, total: tasks.length });
 		}
 	}
-	return { events, calls };
+	return { events, calls, fallbacks: 0 };
 }
 
 /** Стабильный порядок событий по дате (данные воркеров приходят не по порядку). */
@@ -725,6 +727,8 @@ export async function computeNatalPeriod(swe, {
 	});
 	prof.exact = performance.now() - tExact;
 	prof.exactCalls = exact.calls;
+	prof.exactFallbacks = exact.fallbacks || 0;
+	prof.refine = refine;
 
 	return {
 		natal: toNatalData(natal),
