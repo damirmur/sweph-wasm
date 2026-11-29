@@ -25,12 +25,14 @@ const steps = 400;
 const stepDays = 1;
 const planets = DEFAULT_PLANETS;
 
-const out = execFileSync(
-	native,
-	[ephe, String(startJd), String(stepDays), String(steps), ...planets.map(String)],
-	{ maxBuffer: 64 * 1024 * 1024 },
-);
-const ref = JSON.parse(out.toString('utf8'));
+function runNative(flags, ids) {
+	const args = flags ? ['--flags', String(flags)] : [];
+	args.push(ephe, String(startJd), String(stepDays), String(steps), ...ids.map(String));
+	return JSON.parse(execFileSync(native, args, { maxBuffer: 64 * 1024 * 1024 }).toString('utf8'));
+}
+
+const SE_HELIO = 2 | 8 | 256; // SWIEPH | HELCTR | SPEED
+const ref = runNative(0, planets);
 const res = await swe.period({ startJd, stepDays, steps, planets });
 
 // positions() пачкой должен совпадать с одиночным position() по каждому id
@@ -80,6 +82,30 @@ for (let i = 0; i < steps; i++) {
 	}
 }
 
+// Гелиоцентрический режим: те же 12 тел не годится (Солнце/узлы/Лилит всегда
+// 0°), поэтому нативная и wasm-сборки сравниваются на наборе 1..9.
+const helioPlanets = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+const refHelio = runNative(SE_HELIO, helioPlanets);
+const resHelio = await swe.period({ startJd, stepDays, steps, planets: helioPlanets, flag: SE_HELIO });
+let maxHelioLon = 0, maxHelioLat = 0, maxHelioSpeed = 0;
+let atHelio = 0;
+for (let i = 0; i < steps; i++) {
+	for (let k = 0; k < helioPlanets.length; k++) {
+		const idx = i * helioPlanets.length + k;
+		const base = idx * 4;
+		const dLon = Math.abs(resHelio.lon[idx] - refHelio.data[base + 1]);
+		const dLat = Math.abs(resHelio.lat[idx] - refHelio.data[base + 2]);
+		const dSpeed = Math.abs(resHelio.speed[idx] - refHelio.data[base + 3]);
+		if (dLon > maxHelioLon) { maxHelioLon = dLon; atHelio = idx; }
+		if (dLat > maxHelioLat) maxHelioLat = dLat;
+		if (dSpeed > maxHelioSpeed) maxHelioSpeed = dSpeed;
+	}
+}
+// Флаг обязан реально менять данные, а не игнорироваться.
+const topoMercury = res.planets.indexOf(2);
+const helioMercury = helioPlanets.indexOf(2);
+const merDiff = Math.abs(res.lon[topoMercury] - resHelio.lon[helioMercury]);
+
 const report = {
 	wasmVersion: swe.version,
 	nativeVersion: ref.version,
@@ -93,12 +119,25 @@ const report = {
 		positionsVsPosition: maxPosDiff,
 		positionsSeriesVsPosition: maxSeriesDiff,
 	},
+	helio: {
+		planets: helioPlanets.length,
+		maxLon: maxHelioLon, at: atHelio,
+		maxLat: maxHelioLat, maxSpeed: maxHelioSpeed,
+		mercuryDiff: merDiff,
+	},
 };
 console.log(JSON.stringify(report, null, 2));
 
 const limit = 1e-9;
-if (maxLon > limit || maxLat > limit || maxSpeed > limit || maxPosDiff > limit || maxSeriesDiff > limit) {
-	console.error(`ПРОВАЛ: расхождение больше ${limit}° (positions vs position: ${maxPosDiff}, series: ${maxSeriesDiff})`);
+const bad = maxLon > limit || maxLat > limit || maxSpeed > limit
+	|| maxPosDiff > limit || maxSeriesDiff > limit
+	|| maxHelioLon > limit || maxHelioLat > limit || maxHelioSpeed > limit;
+if (bad) {
+	console.error(`ПРОВАЛ: расхождение больше ${limit}° (positions vs position: ${maxPosDiff}, series: ${maxSeriesDiff}, helio: ${maxHelioLon})`);
+	process.exit(1);
+}
+if (!(merDiff > 1)) {
+	console.error(`ПРОВАЛ: гелиоцентрический флаг не меняет данные (Меркурий Δ=${merDiff}°)`);
 	process.exit(1);
 }
 console.log('паритет: ok');

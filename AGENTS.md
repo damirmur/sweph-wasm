@@ -20,6 +20,7 @@ Swiss Ephemeris 2.10.03 в WebAssembly: bulk-расчёты периодов д�
 | `bench/parity-calendar.mjs` | календарь vs golden `calendar-november` |
 | `bench/parity-calendar-year.mjs` | год клиента vs сервер (2030) |
 | `bench/parity-period-chunks.mjs` | кусочный период (воркеры) vs последовательный |
+| `bench/parity-helio.mjs` | гелиоцентрический период (flag=268) vs живой astro-core |
 | `bench/native_cli.c` | нативный CLI для паритета |
 
 ## Сборка и проверка
@@ -32,6 +33,7 @@ node bench/parity-astro.mjs  # клиентский слой vs golden-фикс�
 node bench/parity-calendar.mjs      # календарь vs golden-фикстура
 node bench/parity-calendar-year.mjs # год клиента vs сервер
 node bench/parity-period-chunks.mjs  # кусочный период vs последовательный
+node bench/parity-helio.mjs          # гелио (flag=268) vs astro-core :8084
 node bench/bench.mjs         # замеры в Chromium (нужен playwright)
 ```
 

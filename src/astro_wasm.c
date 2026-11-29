@@ -13,6 +13,12 @@
 
 #include "swephexp.h"
 
+/* calc_flags — флаги расчёта. 0 означает прежнее поведение (SWIEPH|SPEED),
+ * чтобы старые вызовы без параметра не меняли результат. */
+static int calc_flags(int32_t flags) {
+	return flags ? (int)flags : (SEFLG_SWIEPH | SEFLG_SPEED);
+}
+
 /* astro_init — задать путь к файлам эфемерид в виртуальной ФС Emscripten.
  * В браузере это "/ephe" (каталог из --preload-file), в нативном CLI — обычный. */
 void astro_init(const char *ephe_path) {
@@ -33,12 +39,15 @@ double astro_utc_to_jd(int year, int month, int day, int hour, int minute, doubl
 
 /* astro_period — позиции планет на n_steps срезах, начиная с jd_start.
  * ids — массив идентификаторов SE (0=Солнце, 1=Луна, ...).
- * lon/lat/speed — массивы длины n_steps*n_ids, построчно (срез × планета).
- * Возвращает число посчитанных срезов; отрицательное — номер сбойного
- * элемента (step*n_ids + k + 1), чтобы JS понял, на чём остановились. */
+ * flags — флаги SE (0 = SWIEPH|SPEED); SEFLG_HELCTR включает гелиоцентрический
+ * режим. lon/lat/speed — массивы длины n_steps*n_ids, построчно
+ * (срез × планета). Возвращает число посчитанных срезов; отрицательное —
+ * номер сбойного элемента (step*n_ids + k + 1), чтобы JS понял, на чём
+ * остановились. */
 int astro_period(double jd_start, double step_days, int n_steps,
-                 const int32_t *ids, int n_ids,
+                 const int32_t *ids, int n_ids, int32_t flags,
                  double *lon, double *lat, double *speed) {
+	int iflags = calc_flags(flags);
 	char serr[256];
 	int step, k;
 	for (step = 0; step < n_steps; step++) {
@@ -47,7 +56,7 @@ int astro_period(double jd_start, double step_days, int n_steps,
 			double xx[6];
 			int32_t r;
 			serr[0] = '\0';
-			r = swe_calc_ut(jd, ids[k], SEFLG_SWIEPH | SEFLG_SPEED, xx, serr);
+			r = swe_calc_ut(jd, ids[k], iflags, xx, serr);
 			if (r < 0) {
 				return -(step * n_ids + k + 1);
 			}
@@ -66,16 +75,18 @@ int astro_period(double jd_start, double step_days, int n_steps,
  * jd[i] — юлианская дата, ids[i] — планета именно для этой точки (по одной
  * на точку, поэтому можно смешивать планеты и неравномерные даты).
  * Нужен, чтобы отдать тысячи точек exact-поисков или часовой проход
- * календаря одним переходом JS↔wasm. Возвращает n или -(i+1) на сбое. */
+ * календаря одним переходом JS↔wasm. flags — флаги SE (0 = SWIEPH|SPEED).
+ * Возвращает n или -(i+1) на сбое. */
 int astro_positions_series(const double *jd, const int32_t *ids, int n,
-                           double *lon, double *lat, double *speed) {
+                           int32_t flags, double *lon, double *lat, double *speed) {
 	char serr[256];
 	int i;
+	int iflags = calc_flags(flags);
 	for (i = 0; i < n; i++) {
 		double xx[6];
 		int32_t r;
 		serr[0] = '\0';
-		r = swe_calc_ut(jd[i], ids[i], SEFLG_SWIEPH | SEFLG_SPEED, xx, serr);
+		r = swe_calc_ut(jd[i], ids[i], iflags, xx, serr);
 		if (r < 0) {
 			return -(i + 1);
 		}
@@ -89,16 +100,17 @@ int astro_positions_series(const double *jd, const int32_t *ids, int n,
 /* astro_positions — позиции на одном срезе: пачка планет за один вызов.
  * Используется и для уточнения точных аспектов (одна планета), и для часового
  * прохода календаря (все 12 планет за час). Та же семантика, что у
- * astro_period с n_steps=1, но без цикла по срезам. */
+ * astro_period с n_steps=1, но без цикла по срезам. flags — флаги SE. */
 int astro_positions(double jd_ut, const int32_t *ids, int n_ids,
-                    double *lon, double *lat, double *speed) {
+                    int32_t flags, double *lon, double *lat, double *speed) {
 	char serr[256];
 	int k;
+	int iflags = calc_flags(flags);
 	for (k = 0; k < n_ids; k++) {
 		double xx[6];
 		int32_t r;
 		serr[0] = '\0';
-		r = swe_calc_ut(jd_ut, ids[k], SEFLG_SWIEPH | SEFLG_SPEED, xx, serr);
+		r = swe_calc_ut(jd_ut, ids[k], iflags, xx, serr);
 		if (r < 0) {
 			return -(k + 1);
 		}

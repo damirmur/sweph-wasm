@@ -106,9 +106,9 @@ export async function createSweph(factory, opts = {}) {
 	const posSpeedPtr = mod._malloc(8);
 
 	/** Позиция одной планеты на моменте jd (без домов). */
-	function position(jd, id) {
+	function position(jd, id, flag = 0) {
 		mod.HEAP32[posIdsPtr >> 2] = id;
-		const r = mod._astro_positions(jd, posIdsPtr, 1, posLonPtr, posLatPtr, posSpeedPtr);
+		const r = mod._astro_positions(jd, posIdsPtr, 1, flag, posLonPtr, posLatPtr, posSpeedPtr);
 		if (r < 0) throw new Error('astro_positions: код ' + r);
 		return {
 			lon: mod.HEAPF64[posLonPtr >> 3],
@@ -130,7 +130,7 @@ export async function createSweph(factory, opts = {}) {
 	 * получают по ids.length значений с индекса offset. Один переход JS↔wasm
 	 * на момент вместо вызова на каждую планету.
 	 */
-	function positions(jd, ids, lonOut, speedOut, offset = 0) {
+	function positions(jd, ids, lonOut, speedOut, offset = 0, flag = 0) {
 		const n = ids.length;
 		if (n > posManyMax) throw new Error('positions: слишком много планет (' + n + ')');
 		if (offset < 0 || offset + n > lonOut.length || offset + n > speedOut.length) {
@@ -139,7 +139,7 @@ export async function createSweph(factory, opts = {}) {
 		const idsBase = posManyIdsPtr >> 2;
 		const heap32 = mod.HEAP32;
 		for (let i = 0; i < n; i++) heap32[idsBase + i] = ids[i];
-		const r = mod._astro_positions(jd, posManyIdsPtr, n, posManyLonPtr, posManyLatPtr, posManySpeedPtr);
+		const r = mod._astro_positions(jd, posManyIdsPtr, n, flag, posManyLonPtr, posManyLatPtr, posManySpeedPtr);
 		if (r < 0) throw new Error('astro_positions: код ' + r);
 		const heap64 = mod.HEAPF64;
 		const lonBase = posManyLonPtr >> 3;
@@ -155,7 +155,7 @@ export async function createSweph(factory, opts = {}) {
 	 * idsArr[i] — планета для jdArr[i]. Один переход в wasm на все точки:
 	 * exact-поиски и часовой проход календаря.
 	 */
-	function positionsSeries(jdArr, idsArr) {
+	function positionsSeries(jdArr, idsArr, flag = 0) {
 		const n = jdArr.length;
 		if (!n) return { lon: new Float64Array(0), lat: new Float64Array(0), speed: new Float64Array(0) };
 		if (idsArr.length !== n) throw new Error('positionsSeries: длины jd и ids не совпадают');
@@ -167,7 +167,7 @@ export async function createSweph(factory, opts = {}) {
 		try {
 			mod.HEAPF64.set(jdArr, jdPtr >> 3);
 			mod.HEAP32.set(idsArr instanceof Int32Array ? idsArr : Int32Array.from(idsArr), idsPtr >> 2);
-			const r = mod._astro_positions_series(jdPtr, idsPtr, n, lonPtr, latPtr, speedPtr);
+			const r = mod._astro_positions_series(jdPtr, idsPtr, n, flag, lonPtr, latPtr, speedPtr);
 			if (r < 0) throw new Error('astro_positions_series: код ' + (-r));
 			const copy = (ptr) => mod.HEAPF64.slice(ptr >> 3, (ptr >> 3) + n);
 			return { lon: copy(lonPtr), lat: copy(latPtr), speed: copy(speedPtr) };
@@ -234,13 +234,14 @@ export async function createSweph(factory, opts = {}) {
 	 * @param {number} [p.stepDays=1] — шаг в сутках (1/24 = час)
 	 * @param {number} p.steps — число срезов
 	 * @param {number[]} [p.planets] — ids SE
+	 * @param {number} [p.flag=0] — флаги SE (0 — SWIEPH|SPEED, +SEFLG_HELCTR — гелио)
 	 * @param {number} [p.chunkSteps] — размер пачки (прогресс/отмена)
 	 * @param {(p:{done:number,total:number})=>void} [p.onProgress]
 	 * @param {AbortSignal} [p.signal]
 	 * @returns {Promise<{lon:Float64Array,lat:Float64Array,speed:Float64Array,steps:number,planets:number[]}>}
 	 */
 	async function period({
-		startJd, stepDays = 1, steps, planets = DEFAULT_PLANETS,
+		startJd, stepDays = 1, steps, planets = DEFAULT_PLANETS, flag = 0,
 		chunkSteps = defaultChunk, onProgress, signal,
 	}) {
 		if (!(steps > 0)) throw new Error('period: steps должен быть > 0');
@@ -270,7 +271,7 @@ export async function createSweph(factory, opts = {}) {
 				try {
 					const r = mod._astro_period(
 						startJd + offset * stepDays, stepDays, n,
-						idsPtr, nIds, lonPtr, latPtr, speedPtr,
+						idsPtr, nIds, flag, lonPtr, latPtr, speedPtr,
 					);
 					if (r < 0) throw new Error('astro_period: сбой на элементе ' + (-r));
 					lon.set(mod.HEAPF64.slice(lonPtr >> 3, (lonPtr >> 3) + size), offset * nIds);
