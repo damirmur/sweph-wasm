@@ -41,10 +41,15 @@ export const ASTRO_META = Object.freeze({
 		90: 'Square', 120: 'Trine', 135: 'Sesquiquadrate', 180: 'Opposition',
 	},
 	houses: {
-		B: 'Alcabitus', C: 'Campanus', E: 'Equal', G: 'Gauquelin sectors',
-		H: 'Azimuthal (horizontal)', K: 'Koch', M: 'Morinus', O: 'Porphyry',
-		P: 'Placidus', R: 'Regiomontanus', T: 'Polich/Page (topocentric)',
-		V: 'Vehlow equal', W: 'Equal (whole sign)', X: 'Axial rotation',
+		A: 'Equal (from Asc)', B: 'Alcabitius', C: 'Campanus', D: 'Equal (from MC)',
+		E: 'Equal', F: 'Carter poli-equatorial', G: 'Gauquelin sectors',
+		H: 'Horizon/azimuth', I: 'Sunshine (Treindl)', i: 'Sunshine (Makransky)',
+		J: 'Savard-A', K: 'Koch', L: 'Pullen SD (sinusoidal delta)', M: 'Morinus',
+		N: 'Equal (1st = 0° Aries)', O: 'Porphyry', P: 'Placidus',
+		Q: 'Pullen SR (sinusoidal ratio)', R: 'Regiomontanus', S: 'Sripati',
+		T: 'Polich/Page (topocentric)', U: 'Krusinski-Pisa-Goelzer',
+		V: 'Equal (Vehlow)', W: 'Equal (whole sign)', X: 'Axial rotation',
+		Y: 'APC houses',
 	},
 });
 
@@ -344,6 +349,7 @@ export function periodContext({
 		? { id: Number(p[0]), lon: Number(p[1][0]) }
 		: { id: p.id, lon: p.lon }));
 	return {
+		startJd,
 		stepDays,
 		steps,
 		stepMs,
@@ -547,7 +553,7 @@ function resolveExactNewtonBatch(swe, tasks, { startMs, endMs, halfWindowMs, tim
 				continue;
 			}
 			const next = w.t - f / df;
-			if (next < w.lo || next > w.hi) {
+			if (!Number.isFinite(next) || next < w.lo || next > w.hi) {
 				w.active = false;
 				continue;
 			}
@@ -569,7 +575,7 @@ function resolveExactNewtonBatch(swe, tasks, { startMs, endMs, halfWindowMs, tim
 		const w = work[i];
 		const task = w.task;
 		const orb = Math.abs(getShortestDiff(res.lon[i], task.natal_lon) - task.angle);
-		if (orb > w.startOrb) {
+		if (!Number.isFinite(orb) || orb > w.startOrb) {
 			w.fallback = true;
 			fallbacks++;
 			continue;
@@ -772,17 +778,18 @@ function findExact(swe, transitID, natalLon, angle, approxJd, approxMs, halfWind
 		const df = p.speed / 86400000;
 		if (!Number.isFinite(df) || Math.abs(df) < 1e-12) break;
 		const next = t - f / df;
-		if (next < lo || next > hi) break;
+		if (!Number.isFinite(next) || next < lo || next > hi) break;
 		t = next;
 		if (Math.abs(f) < 1e-7) break;
 	}
 
 	// Проверка: Ньютон мог уйти на соседнюю ветку аспекта.
-	if (orbAt(t) > orbAt(approxMs)) {
+	const orb = orbAt(t);
+	if (!Number.isFinite(orb) || orb > orbAt(approxMs)) {
 		const ms = goldenSectionSearch(lo, hi, orbAt);
 		return { ms, orb: orbAt(ms) };
 	}
-	return { ms: Math.round(t), orb: orbAt(t) };
+	return { ms: Math.round(t), orb };
 }
 
 function normalizeSigned(a) {
