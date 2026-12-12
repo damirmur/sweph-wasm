@@ -99,6 +99,57 @@ export function calculateAspect(lon1, lon2) {
 	return calculateAspectWith(lon1, lon2, MAJOR_ASPECTS);
 }
 
+/** Псевдо-ID начал домов в аспектах: 101..112 (дом = id − 100). */
+export const HOUSE_POINT_BASE = 100;
+const HOUSE_POINT_NAMES = ['Asc', 'II', 'III', 'IC', 'V', 'VI', 'Ds', 'VIII', 'IX', 'Mc', 'XI', 'XII'];
+
+export function housePointId(house) {
+	return HOUSE_POINT_BASE + Number(house);
+}
+
+export function housePointName(house) {
+	const n = Number(house);
+	return (n >= 1 && n <= 12) ? HOUSE_POINT_NAMES[n - 1] : '';
+}
+
+/** Аспекты планет к выбранным началам домов (BuildAspectsToHousePoints). */
+export function buildHouseAspects(planets, cusps, housePoints, { angles = null, maxOrb = null, suffix1 = '', suffix2 = '' } = {}) {
+	const list = [];
+	if (!Array.isArray(cusps) || cusps.length !== 12 || !Array.isArray(housePoints)) return list;
+	const seen = new Set();
+	for (const raw of housePoints) {
+		const h = Number(raw);
+		if (!Number.isInteger(h) || h < 1 || h > 12 || seen.has(h)) continue;
+		seen.add(h);
+		const lon = Number(cusps[h - 1]);
+		if (!Number.isFinite(lon)) continue;
+		const cusp = { id: housePointId(h), lon };
+		for (const p of planets) {
+			const asp = calculateAspect(p.lon, lon);
+			if (!asp) continue;
+			if (angles && !angles.includes(asp.angle)) continue;
+			if (maxOrb != null && asp.orb > maxOrb) continue;
+			list.push({
+				planet_1_id: p.id,
+				planet_2_id: cusp.id,
+				planet_1: planetName(p.id) + suffix1,
+				planet_2: housePointName(h) + suffix2,
+				type: asp.name,
+				degree: asp.orb,
+				orb: asp.orb,
+			});
+		}
+	}
+	return list;
+}
+
+function sortAspects(list) {
+	list.sort((a, b) => (a.planet_1_id === b.planet_1_id
+		? a.planet_2_id - b.planet_2_id
+		: a.planet_1_id - b.planet_1_id));
+	return list;
+}
+
 /** Аспекты внутри одной карты (buildAspects). */
 export function buildAspects(planets, { angles = null, maxOrb = null } = {}) {
 	const list = [];
@@ -252,14 +303,17 @@ export function formatRFC3339(ms, timeZone = 'UTC') {
 }
 
 /** Натальная карта: позиции, дома, аспекты, баланс (ComputeNatal + ToNatalData). */
-export function computeNatal(swe, { jd, lat, lon, hsys = 'P', planets = PLANET_IDS, houses = true, aspectAngles = null, maxOrb = null }) {
+export function computeNatal(swe, { jd, lat, lon, hsys = 'P', planets = PLANET_IDS, houses = true, aspectAngles = null, maxOrb = null, housePoints = [] }) {
 	const chart = swe.natal({ jd, lat, lon, hsys, planets });
 	const points = chart.planets.map((p) => ({ id: p.id, lon: p.lon, speed: p.speed, house: houses ? p.house : 0 }));
 	const cusps = houses ? Array.from(chart.cusps.slice(1, 13)) : [];
+	const aspects = buildAspects(points, { angles: aspectAngles, maxOrb });
+	aspects.push(...buildHouseAspects(points, cusps, housePoints, { angles: aspectAngles, maxOrb }));
+	sortAspects(aspects);
 	return {
 		planets: points,
 		cusps,
-		aspects: buildAspects(points, { angles: aspectAngles, maxOrb }),
+		aspects,
 		balance: computeBalance(points),
 		ascmc: Array.from(chart.ascmc),
 	};
@@ -278,7 +332,7 @@ export function toNatalData(chart) {
 /** Синастрия: две карты и межкартные аспекты (ComputeSynastry). */
 export function computeSynastry(swe, {
 	jd1, jd2, lat1, lon1, hsys = 'P', planets = PLANET_IDS,
-	aspectAngles = null, maxOrb = null, houses = true,
+	aspectAngles = null, maxOrb = null, houses = true, housePoints = [],
 }) {
 	const a = computeNatal(swe, { jd: jd1, lat: lat1, lon: lon1, hsys, planets, houses });
 	const b = swe.natal({ jd: jd2, lat: lat1, lon: lon1, hsys, planets });
@@ -310,6 +364,9 @@ export function computeSynastry(swe, {
 			});
 		}
 	}
+	aspects.push(...buildHouseAspects(planetsB, a.cusps, housePoints, {
+		angles: aspectAngles, maxOrb, suffix1: ' (Transit)', suffix2: ' (Natal)',
+	}));
 	aspects.sort((x, y) => (x.planet_1_id === y.planet_1_id
 		? x.planet_2_id - y.planet_2_id
 		: x.planet_1_id - y.planet_1_id));
@@ -338,7 +395,7 @@ export function periodContext({
 	natal, startJd, endJd, startMs, stepHours = 24,
 	transitPlanets = DEFAULT_TRANSIT_PLANETS,
 	maxOrb = 1, aspectAngles = MAJOR_ASPECT_ANGLES,
-	timeZone = 'UTC', msFromJd: toMs = null,
+	timeZone = 'UTC', msFromJd: toMs = null, housePoints = [],
 }) {
 	const stepDays = stepHours / 24;
 	const steps = Math.floor((endJd - startJd) / stepDays + 1e-9) + 1;
@@ -348,6 +405,19 @@ export function periodContext({
 	const points = (natal.planets || []).map((p) => (Array.isArray(p)
 		? { id: Number(p[0]), lon: Number(p[1][0]) }
 		: { id: p.id, lon: p.lon }));
+	// Начала домов натала: псевдо-ID 101..112, долгота — куспид.
+	const cusps = (natal && natal.cusps) || [];
+	if (Array.isArray(cusps) && cusps.length === 12) {
+		const seen = new Set();
+		for (const raw of housePoints || []) {
+			const h = Number(raw);
+			if (!Number.isInteger(h) || h < 1 || h > 12 || seen.has(h)) continue;
+			const lon = Number(cusps[h - 1]);
+			if (!Number.isFinite(lon)) continue;
+			seen.add(h);
+			points.push({ id: housePointId(h), lon });
+		}
+	}
 	return {
 		startJd,
 		stepDays,
@@ -400,7 +470,9 @@ export function scanPeriod({ positions, ctx }) {
 		transitPlanets, natalIDs, natalLons, cfgs, maxOrb, timeZone,
 	} = ctx;
 	// Плоский массив состояний: строковые ключи в Map на 1,3 млн итераций
-	// съедают больше времени, чем сам расчёт. Индекс — (tid*16+ni)*256+angle.
+	// съедают больше времени, чем сам расчёт. Индекс — (tid*32+ni)*256+angle.
+	// 32 — запас на натальные точки: 12 планет + 12 куспидов (было 16).
+	const NATAL_SLOT_STRIDE = 32;
 	const stateSlots = [];
 	const usedStates = [];
 	const events = [];
@@ -416,7 +488,7 @@ export function scanPeriod({ positions, ctx }) {
 				const diff = getShortestDiff(lt, ln);
 				for (const cfg of cfgs) {
 					const d = Math.abs(diff - cfg.angle);
-					const key = (tid * 16 + ni) * 256 + cfg.angle;
+					const key = (tid * NATAL_SLOT_STRIDE + ni) * 256 + cfg.angle;
 					let st = stateSlots[key];
 					if (!st) {
 						st = { transitID: tid, natalID: nid, natalLon: ln, angle: cfg.angle, inside: false, hasMin: false };
@@ -639,12 +711,12 @@ export function sortPeriodEvents(events) {
 export async function computePeriodChunk(swe, {
 	natal: natalInput, startJd, endJd, startMs, stepHours = 24,
 	transitPlanets = DEFAULT_TRANSIT_PLANETS, timeZone = 'UTC', houses = true,
-	chunkSteps = 256, onProgress = null, signal = null,
+	chunkSteps = 256, onProgress = null, signal = null, housePoints = [],
 }) {
 	const natal = computeNatal(swe, { ...natalInput, houses });
 	const ctx = periodContext({
 		natal, startJd, endJd, startMs, stepHours, transitPlanets,
-		msFromJd: (jd) => msFromJd(swe, jd),
+		msFromJd: (jd) => msFromJd(swe, jd), housePoints,
 	});
 	const positions = await swe.period({
 		startJd, stepDays: ctx.stepDays, steps: ctx.steps, planets: transitPlanets,
@@ -693,6 +765,7 @@ export async function computeNatalPeriod(swe, {
 	timeZone = 'UTC',
 	refine = 'golden',
 	houses = true,
+	housePoints = [],
 	chunkSteps = null,
 	batchExact = true,
 	onProgress = null,
@@ -705,7 +778,7 @@ export async function computeNatalPeriod(swe, {
 
 	const ctx = periodContext({
 		natal, startJd, endJd, startMs, stepHours, transitPlanets,
-		maxOrb, aspectAngles, timeZone, msFromJd: (jd) => msFromJd(swe, jd),
+		maxOrb, aspectAngles, timeZone, msFromJd: (jd) => msFromJd(swe, jd), housePoints,
 	});
 
 	const tPos = performance.now();
@@ -798,7 +871,7 @@ function normalizeSigned(a) {
 }
 
 function makeEvent(ms, transitID, natalID, cfg, orb, kind, timeZone) {
-	return {
+	const ev = {
 		date: formatRFC3339(ms, timeZone),
 		transit_id: transitID,
 		natal_id: natalID,
@@ -807,6 +880,9 @@ function makeEvent(ms, transitID, natalID, cfg, orb, kind, timeZone) {
 		orb,
 		kind,
 	};
+	const house = Number(natalID) - HOUSE_POINT_BASE;
+	if (house >= 1 && house <= 12) ev.natal_house = house;
+	return ev;
 }
 
 /** Обратное преобразование JD → unix-ms (для форматирования срезов). */
