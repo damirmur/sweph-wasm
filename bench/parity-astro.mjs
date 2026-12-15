@@ -70,10 +70,41 @@ function jdAt(ms) {
 	return jdFromMs(swe, ms);
 }
 
+// patterns.configurations в эталоне отсортирован нормализатором контракта
+// (массив объектов как множество), а клиент отдаёт порядок по strength —
+// сравниваем jones строго, конфигурации как отсортированные списки.
+function comparePatterns(at, want, got) {
+	if (!want) return;
+	if (!got) { fails.push(`${at}: нет patterns`); return; }
+	deep(`${at}.schema`, want.schema, got.schema);
+	deep(`${at}.jones`, want.jones, got.jones);
+	if (!!want.truncated !== !!got.truncated) fails.push(`${at}.truncated: ${want.truncated} != ${got.truncated}`);
+	const sortKeys = (v) => {
+		if (Array.isArray(v)) return v.map(sortKeys);
+		if (v && typeof v === 'object') {
+			const out = {};
+			for (const k of Object.keys(v).sort()) out[k] = sortKeys(v[k]);
+			return out;
+		}
+		return v;
+	};
+	const canon = (v) => JSON.stringify(sortKeys(v));
+	const ws = [...(want.configurations || [])].sort((a, b) => canon(a).localeCompare(canon(b)));
+	const gs = [...(got.configurations || [])].sort((a, b) => canon(a).localeCompare(canon(b)));
+	if (ws.length !== gs.length) {
+		fails.push(`${at}.configurations: ${ws.length} != ${gs.length}`);
+		return;
+	}
+	for (let i = 0; i < ws.length; i++) {
+		deep(`${at}.configurations[${i}]`, ws[i], gs[i]);
+	}
+}
+
 function compareNatal(at, want, got) {
 	deep(`${at}.planets`, want.planets, got.planets);
 	deep(`${at}.cusps`, want.cusps, got.cusps);
 	deep(`${at}.balance`, want.balance, got.balance);
+	comparePatterns(`${at}.patterns`, want.patterns, got.patterns);
 	const wa = [...(want.aspects || [])].sort((a, b) => `${a.planet_1_id}|${a.planet_2_id}|${a.type}`.localeCompare(`${b.planet_1_id}|${b.planet_2_id}|${b.type}`));
 	const ga = [...(got.aspects || [])].sort((a, b) => `${a.planet_1_id}|${a.planet_2_id}|${a.type}`.localeCompare(`${b.planet_1_id}|${b.planet_2_id}|${b.type}`));
 	if (wa.length !== ga.length) {
@@ -141,6 +172,7 @@ function compareNatal(at, want, got) {
 		cusps: res.cusps,
 		aspects: res.aspects,
 		balance: res.balance,
+		patterns: res.patterns,
 	};
 	compareNatal('natal', body.data, data);
 	console.log(`natal: ${res.planets.length} планет, ${res.aspects.length} аспектов`);
@@ -160,6 +192,7 @@ function compareNatal(at, want, got) {
 	deep('synastry.chart2.planets', body.data.chart2.planets, res.chart2.planets);
 	deep('synastry.chart2.cusps', body.data.chart2.cusps, res.chart2.cusps);
 	deep('synastry.chart2.balance', body.data.chart2.balance, res.chart2.balance);
+	comparePatterns('synastry.chart2.patterns', body.data.chart2.patterns, res.chart2.patterns);
 	if (body.data.aspects.length !== res.aspects.length) {
 		fails.push(`synastry.aspects: ${body.data.aspects.length} != ${res.aspects.length}`);
 	}
