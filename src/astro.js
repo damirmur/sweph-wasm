@@ -8,6 +8,7 @@
  *
  * Единицы: jd — юлианская дата UT, ms — unix-время, углы — градусы.
  */
+import './patterns.js';
 
 /** Идентификаторы планет в порядке astro-core (GetPlanetIDs). */
 export const PLANET_IDS = Object.freeze([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12]);
@@ -302,6 +303,14 @@ export function formatRFC3339(ms, timeZone = 'UTC') {
 	return `${y}-${mo}-${da}T${hh}:${mi}:${ss}${off}`;
 }
 
+/** Фигуры Джонса и конфигурации аспектов (порт pkg/astro/patterns.go). */
+export function computePatterns(planets, cfg) {
+	const api = globalThis.AstroPatterns;
+	return api
+		? api.computePatterns(planets, cfg)
+		: { schema: 1, jones: { type: '', span: 0, gap: 0, ambiguous: [] }, configurations: [] };
+}
+
 /** Натальная карта: позиции, дома, аспекты, баланс (ComputeNatal + ToNatalData). */
 export function computeNatal(swe, { jd, lat, lon, hsys = 'P', planets = PLANET_IDS, houses = true, aspectAngles = null, maxOrb = null, housePoints = [] }) {
 	const chart = swe.natal({ jd, lat, lon, hsys, planets });
@@ -315,6 +324,7 @@ export function computeNatal(swe, { jd, lat, lon, hsys = 'P', planets = PLANET_I
 		cusps,
 		aspects,
 		balance: computeBalance(points),
+		patterns: computePatterns(points),
 		ascmc: Array.from(chart.ascmc),
 	};
 }
@@ -326,6 +336,7 @@ export function toNatalData(chart) {
 		cusps: chart.cusps,
 		aspects: chart.aspects,
 		balance: chart.balance,
+		patterns: chart.patterns || computePatterns(chart.planets),
 	};
 }
 
@@ -378,11 +389,13 @@ export function computeSynastry(swe, {
 		cusps: a.cusps,
 		aspects,
 		balance: computeBalance(a.planets),
+		patterns: computePatterns(a.planets),
 	};
 	const chart2 = {
 		planets: planetsB.map((p) => [p.id, [p.lon, p.speed]]),
 		cusps: houses ? a.cusps : [],
 		balance: computeBalance(planetsB),
+		patterns: computePatterns(planetsB),
 	};
 	return { chart1, chart2, aspects };
 }

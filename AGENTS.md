@@ -10,13 +10,15 @@ Swiss Ephemeris 2.10.03 в WebAssembly: bulk-расчёты периодов д�
 | `third_party/swisseph/` | 9 `.c` из upstream `v2.10.3final` + `include/*.h` (не менять вручную) |
 | `src/astro_wasm.c` | C-обёртка: `astro_init`, `astro_utc_to_jd`, `astro_period`, `astro_positions`, `astro_positions_series`, `astro_house_pos`, `astro_natal`, `astro_houses`, `astro_version` |
 | `src/sweph.js` | ES-обёртка: память, пачки, прогресс, отмена, типизированные массивы |
-| `src/astro.js` | прикладной слой: натал, синастрия, natal-period, аспекты, баланс, дома |
+| `src/astro.js` | прикладной слой: натал, синастрия, natal-period, аспекты, баланс, дома, фигуры |
+| `src/patterns.js` | фигуры Джонса и конфигурации аспектов (порт `pkg/astro/patterns.go`; на страницах — classic-скрипт `window.AstroPatterns`) |
 | `src/calendar.js` | календарь: ингрессии, станции, аспекты, лунные дни, Луна без курса |
 | `web/worker.js` | Worker: `init` / `calc` / `cancel` → `ready` / `progress` / `done` / `error` |
 | `web/bench.html`, `web/bench.js` | стенд для Playwright |
 | `bench/bench.mjs` | Chromium + CPU throttling 1×/4×/6×, позиции и natal-period |
 | `bench/parity.mjs` | wasm vs нативная сборка той же обёртки |
 | `bench/parity-astro.mjs` | клиентский слой vs golden-фикстуры astro3d-e2e |
+| `bench/parity-patterns.mjs` | `patterns.js` vs Go `pkg/astro/patterns.go` (JSON побайтово) |
 | `bench/parity-calendar.mjs` | календарь vs golden `calendar-november` |
 | `bench/parity-calendar-year.mjs` | год клиента vs сервер (2030) |
 | `bench/parity-period-chunks.mjs` | кусочный период (воркеры) vs последовательный |
@@ -30,6 +32,7 @@ Swiss Ephemeris 2.10.03 в WebAssembly: bulk-расчёты периодов д�
 ./scripts/build-native.sh    # gcc, dist/native/astro-bench
 node bench/parity.mjs        # max |Δ| wasm vs native, порог 1e-9°
 node bench/parity-astro.mjs  # клиентский слой vs golden-фикстуры astro3d-e2e
+node bench/parity-patterns.mjs # фигуры Джонса/конфигурации vs Go (побайтово)
 node bench/parity-calendar.mjs      # календарь vs golden-фикстура
 node bench/parity-calendar-year.mjs # год клиента vs сервер
 node bench/parity-period-chunks.mjs  # кусочный период vs последовательный
@@ -56,5 +59,8 @@ node bench/bench.mjs         # замеры в Chromium (нужен playwright)
   добавить/убрать событие на границе периода; для golden-тестов его не включать.
 - Любая правка `src/astro.js` проверяется `node bench/parity-astro.mjs`:
   натал, синастрия и natal-period должны совпасть с эталонами (1e-3°, даты ±1 с).
+- Любая правка `src/patterns.js` (порт `pkg/astro/patterns.go`) проверяется
+  `node bench/parity-patterns.mjs`: JSON фигур совпадает с Go побайтово, пороги
+  и `PatternsSchema` менять одновременно в обоих репозиториях.
 - Лицензия AGPL-3.0; любые новые бинарники (wasm, .data) должны сопровождаться
   исходниками этого репозитория и `NOTICE`.
