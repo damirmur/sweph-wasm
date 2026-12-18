@@ -326,6 +326,20 @@ export function formatRFC3339(ms, timeZone = 'UTC') {
 	return `${y}-${mo}-${da}T${hh}:${mi}:${ss}${off}`;
 }
 
+/** Конфигурация фигур из карты орбисов {угол: орб} (orbs.patterns). */
+function patternConfigFromOrbs(orbMap) {
+	if (!orbMap || typeof orbMap !== 'object') return null;
+	const angles = Object.keys(orbMap).map(Number).filter((n) => Number.isFinite(n)).sort((a, b) => a - b);
+	if (!angles.length) return null;
+	return {
+		aspectOrbs: angles.map((angle) => ({
+			name: aspectName(angle),
+			angle,
+			orb: Number(orbMap[String(angle)] ?? orbMap[angle]) || 0,
+		})),
+	};
+}
+
 /** Фигуры Джонса и конфигурации аспектов (порт pkg/astro/patterns.go). */
 export function computePatterns(planets, cfg) {
 	const api = globalThis.AstroPatterns;
@@ -335,7 +349,7 @@ export function computePatterns(planets, cfg) {
 }
 
 /** Натальная карта: позиции, дома, аспекты, баланс (ComputeNatal + ToNatalData). */
-export function computeNatal(swe, { jd, lat, lon, hsys = 'P', planets = PLANET_IDS, houses = true, aspectAngles = null, maxOrb = null, orbMap = null, houseOrbMap = null, housePoints = [] }) {
+export function computeNatal(swe, { jd, lat, lon, hsys = 'P', planets = PLANET_IDS, houses = true, aspectAngles = null, maxOrb = null, orbMap = null, houseOrbMap = null, patternOrbs = null, housePoints = [] }) {
 	const chart = swe.natal({ jd, lat, lon, hsys, planets });
 	const points = chart.planets.map((p) => ({ id: p.id, lon: p.lon, speed: p.speed, house: houses ? p.house : 0 }));
 	const cusps = houses ? Array.from(chart.cusps.slice(1, 13)) : [];
@@ -349,7 +363,7 @@ export function computeNatal(swe, { jd, lat, lon, hsys = 'P', planets = PLANET_I
 		cusps,
 		aspects,
 		balance: computeBalance(points),
-		patterns: computePatterns(points),
+		patterns: computePatterns(points, patternConfigFromOrbs(patternOrbs)),
 		ascmc: Array.from(chart.ascmc),
 	};
 }
@@ -368,9 +382,10 @@ export function toNatalData(chart) {
 /** Синастрия: две карты и межкартные аспекты (ComputeSynastry). */
 export function computeSynastry(swe, {
 	jd1, jd2, lat1, lon1, hsys = 'P', planets = PLANET_IDS,
-	aspectAngles = null, maxOrb = null, orbMap = null, houseOrbMap = null, houses = true, housePoints = [],
+	aspectAngles = null, maxOrb = null, orbMap = null, houseOrbMap = null, patternOrbs = null, houses = true, housePoints = [],
 }) {
-	const a = computeNatal(swe, { jd: jd1, lat: lat1, lon: lon1, hsys, planets, houses, orbMap, houseOrbMap, aspectAngles });
+	const a = computeNatal(swe, { jd: jd1, lat: lat1, lon: lon1, hsys, planets, houses, orbMap, houseOrbMap, aspectAngles, patternOrbs });
+	const patternOverrides = patternConfigFromOrbs(patternOrbs);
 	const planetCfgs = configsFor({ angles: aspectAngles, maxOrb, orbMap });
 	const houseCfgs = houseOrbMap && typeof houseOrbMap === 'object'
 		? configsFor({ angles: aspectAngles, maxOrb, orbMap: houseOrbMap })
@@ -419,13 +434,13 @@ export function computeSynastry(swe, {
 		cusps: a.cusps,
 		aspects,
 		balance: computeBalance(a.planets),
-		patterns: computePatterns(a.planets),
+		patterns: a.patterns || computePatterns(a.planets, patternOverrides),
 	};
 	const chart2 = {
 		planets: planetsB.map((p) => [p.id, [p.lon, p.speed]]),
 		cusps: houses ? a.cusps : [],
 		balance: computeBalance(planetsB),
-		patterns: computePatterns(planetsB),
+		patterns: computePatterns(planetsB, patternOverrides),
 	};
 	return { chart1, chart2, aspects };
 }
@@ -762,9 +777,9 @@ export function sortPeriodEvents(events) {
 export async function computePeriodChunk(swe, {
 	natal: natalInput, startJd, endJd, startMs, stepHours = 24,
 	transitPlanets = DEFAULT_TRANSIT_PLANETS, timeZone = 'UTC', houses = true,
-	chunkSteps = 256, onProgress = null, signal = null, housePoints = [],
+	patternOrbs = null, chunkSteps = 256, onProgress = null, signal = null, housePoints = [],
 }) {
-	const natal = computeNatal(swe, { ...natalInput, houses });
+	const natal = computeNatal(swe, { ...natalInput, houses, patternOrbs });
 	const ctx = periodContext({
 		natal, startJd, endJd, startMs, stepHours, transitPlanets,
 		msFromJd: (jd) => msFromJd(swe, jd), housePoints,
@@ -814,6 +829,7 @@ export async function computeNatalPeriod(swe, {
 	maxOrb = null,
 	aspectAngles = MAJOR_ASPECT_ANGLES,
 	orbMap = null,
+	patternOrbs = null,
 	timeZone = 'UTC',
 	refine = 'golden',
 	houses = true,
@@ -825,7 +841,7 @@ export async function computeNatalPeriod(swe, {
 }) {
 	const prof = { natal: 0, positions: 0, loop: 0, exact: 0, exactCalls: 0 };
 	const tNatal = performance.now();
-	const natal = computeNatal(swe, { ...natalInput, houses });
+	const natal = computeNatal(swe, { ...natalInput, houses, patternOrbs });
 	prof.natal = performance.now() - tNatal;
 
 	const ctx = periodContext({
