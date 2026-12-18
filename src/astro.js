@@ -22,8 +22,9 @@ const PLANET_NAMES = Object.freeze({
 
 /** Английские имена аспектов по углу (AspectDict). */
 export const ASPECT_NAMES = Object.freeze({
-	0: 'Conjunction', 30: 'Semi-sextile', 60: 'Sextile', 72: 'Quintile',
-	90: 'Square', 120: 'Trine', 135: 'Sesquiquadrate', 180: 'Opposition',
+	0: 'Conjunction', 30: 'Semi-sextile', 45: 'Semisquare', 60: 'Sextile',
+	72: 'Quintile', 90: 'Square', 120: 'Trine', 135: 'Sesquiquadrate',
+	150: 'Quincunx', 180: 'Opposition',
 });
 
 /** Словари meta ответа API — для подписей и ИИ-промптов на клиенте. */
@@ -38,8 +39,9 @@ export const ASTRO_META = Object.freeze({
 		6: 'Libra', 7: 'Scorpio', 8: 'Sagittarius', 9: 'Capricorn', 10: 'Aquarius', 11: 'Pisces',
 	},
 	aspects: {
-		0: 'Conjunction', 30: 'Semi-sextile', 60: 'Sextile', 72: 'Quintile',
-		90: 'Square', 120: 'Trine', 135: 'Sesquiquadrate', 180: 'Opposition',
+		0: 'Conjunction', 30: 'Semi-sextile', 45: 'Semisquare', 60: 'Sextile',
+		72: 'Quintile', 90: 'Square', 120: 'Trine', 135: 'Sesquiquadrate',
+		150: 'Quincunx', 180: 'Opposition',
 	},
 	houses: {
 		A: 'Equal (from Asc)', B: 'Alcabitius', C: 'Campanus', D: 'Equal (from MC)',
@@ -73,9 +75,28 @@ export function aspectName(angle) {
 	return ASPECT_NAMES[angle] ?? String(Math.round(angle));
 }
 
-/** Конфигурации аспектов для заданных углов и единого орба (AspectConfigs). */
+/** Конфигурации аспектов для заданных углов и единого орба или карты
+ * орбисов {угол: орб} (AspectConfigs / AspectConfigsWithOrbs). */
 export function aspectConfigs(angles, orb) {
-	return angles.map((angle) => ({ name: aspectName(angle), angle, orb }));
+	const map = (orb && typeof orb === 'object') ? orb : null;
+	return angles.map((angle) => ({
+		name: aspectName(angle),
+		angle,
+		orb: map ? Number(map[angle] ?? map[String(angle)] ?? 0) : orb,
+	}));
+}
+
+function configsFor({ angles = null, maxOrb = null, orbMap = null } = {}) {
+	if (orbMap && typeof orbMap === 'object') {
+		const list = angles && angles.length ? angles : Object.keys(orbMap).map(Number).filter((n) => Number.isFinite(n));
+		const cfgs = aspectConfigs(list, orbMap);
+		if (maxOrb != null && Number(maxOrb) > 0) {
+			const cap = Number(maxOrb);
+			cfgs.forEach((c) => { if (c.orb > cap) c.orb = cap; });
+		}
+		return cfgs;
+	}
+	return null;
 }
 
 /** Кратчайшее расстояние между долготами (0..180). */
@@ -114,9 +135,10 @@ export function housePointName(house) {
 }
 
 /** Аспекты планет к выбранным началам домов (BuildAspectsToHousePoints). */
-export function buildHouseAspects(planets, cusps, housePoints, { angles = null, maxOrb = null, suffix1 = '', suffix2 = '' } = {}) {
+export function buildHouseAspects(planets, cusps, housePoints, { angles = null, maxOrb = null, orbMap = null, suffix1 = '', suffix2 = '' } = {}) {
 	const list = [];
 	if (!Array.isArray(cusps) || cusps.length !== 12 || !Array.isArray(housePoints)) return list;
+	const cfgs = configsFor({ angles, maxOrb, orbMap });
 	const seen = new Set();
 	for (const raw of housePoints) {
 		const h = Number(raw);
@@ -126,10 +148,10 @@ export function buildHouseAspects(planets, cusps, housePoints, { angles = null, 
 		if (!Number.isFinite(lon)) continue;
 		const cusp = { id: housePointId(h), lon };
 		for (const p of planets) {
-			const asp = calculateAspect(p.lon, lon);
+			const asp = cfgs ? calculateAspectWith(p.lon, lon, cfgs) : calculateAspect(p.lon, lon);
 			if (!asp) continue;
-			if (angles && !angles.includes(asp.angle)) continue;
-			if (maxOrb != null && asp.orb > maxOrb) continue;
+			if (!cfgs && angles && !angles.includes(asp.angle)) continue;
+			if (!cfgs && maxOrb != null && asp.orb > maxOrb) continue;
 			list.push({
 				planet_1_id: p.id,
 				planet_2_id: cusp.id,
@@ -152,16 +174,17 @@ function sortAspects(list) {
 }
 
 /** Аспекты внутри одной карты (buildAspects). */
-export function buildAspects(planets, { angles = null, maxOrb = null } = {}) {
+export function buildAspects(planets, { angles = null, maxOrb = null, orbMap = null } = {}) {
 	const list = [];
+	const cfgs = configsFor({ angles, maxOrb, orbMap });
 	for (let i = 0; i < planets.length; i++) {
 		for (let j = i + 1; j < planets.length; j++) {
 			const p1 = planets[i];
 			const p2 = planets[j];
-			const asp = calculateAspect(p1.lon, p2.lon);
+			const asp = cfgs ? calculateAspectWith(p1.lon, p2.lon, cfgs) : calculateAspect(p1.lon, p2.lon);
 			if (!asp) continue;
-			if (angles && !angles.includes(asp.angle)) continue;
-			if (maxOrb != null && asp.orb > maxOrb) continue;
+			if (!cfgs && angles && !angles.includes(asp.angle)) continue;
+			if (!cfgs && maxOrb != null && asp.orb > maxOrb) continue;
 			list.push({
 				planet_1_id: p1.id,
 				planet_2_id: p2.id,
@@ -312,12 +335,14 @@ export function computePatterns(planets, cfg) {
 }
 
 /** Натальная карта: позиции, дома, аспекты, баланс (ComputeNatal + ToNatalData). */
-export function computeNatal(swe, { jd, lat, lon, hsys = 'P', planets = PLANET_IDS, houses = true, aspectAngles = null, maxOrb = null, housePoints = [] }) {
+export function computeNatal(swe, { jd, lat, lon, hsys = 'P', planets = PLANET_IDS, houses = true, aspectAngles = null, maxOrb = null, orbMap = null, houseOrbMap = null, housePoints = [] }) {
 	const chart = swe.natal({ jd, lat, lon, hsys, planets });
 	const points = chart.planets.map((p) => ({ id: p.id, lon: p.lon, speed: p.speed, house: houses ? p.house : 0 }));
 	const cusps = houses ? Array.from(chart.cusps.slice(1, 13)) : [];
-	const aspects = buildAspects(points, { angles: aspectAngles, maxOrb });
-	aspects.push(...buildHouseAspects(points, cusps, housePoints, { angles: aspectAngles, maxOrb }));
+	const aspects = buildAspects(points, { angles: aspectAngles, maxOrb, orbMap });
+	aspects.push(...buildHouseAspects(points, cusps, housePoints, {
+		angles: aspectAngles, maxOrb, orbMap: houseOrbMap || orbMap,
+	}));
 	sortAspects(aspects);
 	return {
 		planets: points,
@@ -343,9 +368,13 @@ export function toNatalData(chart) {
 /** Синастрия: две карты и межкартные аспекты (ComputeSynastry). */
 export function computeSynastry(swe, {
 	jd1, jd2, lat1, lon1, hsys = 'P', planets = PLANET_IDS,
-	aspectAngles = null, maxOrb = null, houses = true, housePoints = [],
+	aspectAngles = null, maxOrb = null, orbMap = null, houseOrbMap = null, houses = true, housePoints = [],
 }) {
-	const a = computeNatal(swe, { jd: jd1, lat: lat1, lon: lon1, hsys, planets, houses });
+	const a = computeNatal(swe, { jd: jd1, lat: lat1, lon: lon1, hsys, planets, houses, orbMap, houseOrbMap, aspectAngles });
+	const planetCfgs = configsFor({ angles: aspectAngles, maxOrb, orbMap });
+	const houseCfgs = houseOrbMap && typeof houseOrbMap === 'object'
+		? configsFor({ angles: aspectAngles, maxOrb, orbMap: houseOrbMap })
+		: planetCfgs;
 	const b = swe.natal({ jd: jd2, lat: lat1, lon: lon1, hsys, planets });
 	const armc = a.ascmc[2];
 	const eps = swe.position(jd1, -1).lon; // SE_ECL_NUT: eps[0] лежит в lon
@@ -360,10 +389,10 @@ export function computeSynastry(swe, {
 	const aspects = [];
 	for (const pB of planetsB) {
 		for (const pA of a.planets) {
-			const asp = calculateAspect(pB.lon, pA.lon);
+			const asp = planetCfgs ? calculateAspectWith(pB.lon, pA.lon, planetCfgs) : calculateAspect(pB.lon, pA.lon);
 			if (!asp) continue;
-			if (aspectAngles && !aspectAngles.includes(asp.angle)) continue;
-			if (maxOrb != null && asp.orb > maxOrb) continue;
+			if (!planetCfgs && aspectAngles && !aspectAngles.includes(asp.angle)) continue;
+			if (!planetCfgs && maxOrb != null && asp.orb > maxOrb) continue;
 			aspects.push({
 				planet_1_id: pB.id,
 				planet_2_id: pA.id,
@@ -376,7 +405,8 @@ export function computeSynastry(swe, {
 		}
 	}
 	aspects.push(...buildHouseAspects(planetsB, a.cusps, housePoints, {
-		angles: aspectAngles, maxOrb, suffix1: ' (Transit)', suffix2: ' (Natal)',
+		angles: aspectAngles, maxOrb, orbMap: houseOrbMap || orbMap,
+		suffix1: ' (Transit)', suffix2: ' (Natal)',
 	}));
 	aspects.sort((x, y) => (x.planet_1_id === y.planet_1_id
 		? x.planet_2_id - y.planet_2_id
@@ -407,9 +437,16 @@ export function computeSynastry(swe, {
 export function periodContext({
 	natal, startJd, endJd, startMs, stepHours = 24,
 	transitPlanets = DEFAULT_TRANSIT_PLANETS,
-	maxOrb = 1, aspectAngles = MAJOR_ASPECT_ANGLES,
+	maxOrb = null, aspectAngles = MAJOR_ASPECT_ANGLES, orbMap = null,
 	timeZone = 'UTC', msFromJd: toMs = null, housePoints = [],
 }) {
+	const hasOrbMap = !!(orbMap && typeof orbMap === 'object');
+	if (maxOrb == null) maxOrb = hasOrbMap ? 0 : 1;
+	const orbCap = Number(maxOrb) > 0 ? Number(maxOrb) : 0;
+	const cfgs = hasOrbMap
+		? aspectConfigs(aspectAngles && aspectAngles.length ? aspectAngles : Object.keys(orbMap).map(Number), orbMap)
+		: aspectConfigs(aspectAngles, maxOrb);
+	if (orbCap > 0) cfgs.forEach((c) => { if (c.orb > orbCap) c.orb = orbCap; });
 	const stepDays = stepHours / 24;
 	const steps = Math.floor((endJd - startJd) / stepDays + 1e-9) + 1;
 	if (steps < 1) throw new Error('natal-period: пустой период');
@@ -443,7 +480,7 @@ export function periodContext({
 		transitPlanets: Array.from(transitPlanets),
 		natalIDs: points.map((p) => p.id),
 		natalLons: points.map((p) => p.lon),
-		cfgs: aspectConfigs(aspectAngles, maxOrb),
+		cfgs,
 		maxOrb,
 		timeZone,
 	};
@@ -501,10 +538,11 @@ export function scanPeriod({ positions, ctx }) {
 				const diff = getShortestDiff(lt, ln);
 				for (const cfg of cfgs) {
 					const d = Math.abs(diff - cfg.angle);
+					const orb = cfg.orb;
 					const key = (tid * NATAL_SLOT_STRIDE + ni) * 256 + cfg.angle;
 					let st = stateSlots[key];
 					if (!st) {
-						st = { transitID: tid, natalID: nid, natalLon: ln, angle: cfg.angle, inside: false, hasMin: false };
+						st = { transitID: tid, natalID: nid, natalLon: ln, angle: cfg.angle, orb, inside: false, hasMin: false };
 						stateSlots[key] = st;
 						usedStates.push(st);
 					}
@@ -512,7 +550,7 @@ export function scanPeriod({ positions, ctx }) {
 						st.prevMs = sliceMs;
 						st.prevLonT = lt;
 						st.prevD = d;
-						st.inside = d <= maxOrb;
+						st.inside = d <= orb;
 						if (st.inside) {
 							st.minD = d;
 							st.minMs = sliceMs;
@@ -523,12 +561,12 @@ export function scanPeriod({ positions, ctx }) {
 						continue;
 					}
 					const insidePrev = st.inside;
-					const insideNow = d <= maxOrb;
+					const insideNow = d <= orb;
 					if (insideNow && !insidePrev) {
 						let f = 0;
-						if (st.prevD !== d) f = (st.prevD - maxOrb) / (st.prevD - d);
+						if (st.prevD !== d) f = (st.prevD - orb) / (st.prevD - d);
 						const et = st.prevMs + f * (sliceMs - st.prevMs);
-						events.push(makeEvent(et, tid, nid, cfg, maxOrb, 'enter', timeZone));
+						events.push(makeEvent(et, tid, nid, cfg, orb, 'enter', timeZone));
 					}
 					if (insideNow) {
 						if (!st.hasMin || d < st.minD) {
@@ -541,7 +579,7 @@ export function scanPeriod({ positions, ctx }) {
 					}
 					if (!insideNow && insidePrev) {
 						let f = 0;
-						if (d !== st.prevD) f = (maxOrb - st.prevD) / (d - st.prevD);
+						if (d !== st.prevD) f = (orb - st.prevD) / (d - st.prevD);
 						const xt = st.prevMs + f * (sliceMs - st.prevMs);
 						if (st.hasMin) {
 							tasks.push({
@@ -549,7 +587,7 @@ export function scanPeriod({ positions, ctx }) {
 								min_jd: st.minJd, min_ms: st.minMs,
 							});
 						}
-						events.push(makeEvent(xt, tid, nid, cfg, maxOrb, 'leave', timeZone));
+						events.push(makeEvent(xt, tid, nid, cfg, orb, 'leave', timeZone));
 						st.inside = false;
 						st.hasMin = false;
 						st.minD = 0;
@@ -773,8 +811,9 @@ export async function computeNatalPeriod(swe, {
 	natal: natalInput,
 	startJd, endJd, startMs, stepHours = 24,
 	transitPlanets = DEFAULT_TRANSIT_PLANETS,
-	maxOrb = 1,
+	maxOrb = null,
 	aspectAngles = MAJOR_ASPECT_ANGLES,
+	orbMap = null,
 	timeZone = 'UTC',
 	refine = 'golden',
 	houses = true,
@@ -791,7 +830,7 @@ export async function computeNatalPeriod(swe, {
 
 	const ctx = periodContext({
 		natal, startJd, endJd, startMs, stepHours, transitPlanets,
-		maxOrb, aspectAngles, timeZone, msFromJd: (jd) => msFromJd(swe, jd), housePoints,
+		maxOrb, aspectAngles, orbMap, timeZone, msFromJd: (jd) => msFromJd(swe, jd), housePoints,
 	});
 
 	const tPos = performance.now();
