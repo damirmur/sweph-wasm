@@ -25,6 +25,14 @@ Swiss Ephemeris 2.10.03 в WebAssembly: bulk-расчёты периодов д�
 | `bench/parity-helio.mjs` | гелиоцентрический период (flag=268) vs живой astro-core |
 | `bench/native_cli.c` | нативный CLI для паритета |
 
+## Орбисы по аспектам (18.12.2026)
+
+`src/astro.js` принимает `orbMap` / `houseOrbMap` ({угол: орб}) в
+`computeNatal`/`computeSynastry`/`periodContext`/`computeNatalPeriod`; `scanPeriod`
+использует `cfg.orb` для входа/выхода, а не единый `maxOrb`. `ASPECT_NAMES` и
+`ASTRO_META.aspects` знают 45° и 150°. `src/calendar.js` принимает `orbMap` и
+включает его в ключ кэша. Копии в `html/js/lib/sweph/` должны совпадать.
+
 ## Сборка и проверка
 
 ```bash

@@ -59,8 +59,12 @@ function aspectCrossed(prevLon1, prevLon2, currLon1, currLon2, angle) {
  * у сервера: месяц/год уже с ±24 ч). Возвращает компактные события.
  */
 export async function computeCalendar(swe, {
-	startMs, endMs, timeZone = 'UTC', eventTypes = null, planets = null,
+	startMs, endMs, timeZone = 'UTC', eventTypes = null, planets = null, orbMap = null,
 }) {
+	const aspectList = (orbMap && typeof orbMap === 'object' && Object.keys(orbMap).length)
+		? Object.keys(orbMap).map(Number).filter((a) => Number.isFinite(a))
+			.map((angle) => ({ angle, orb: Number(orbMap[String(angle)] ?? orbMap[angle]) || 0 }))
+		: MAJOR_ASPECTS;
 	const moonStart = startMs - 48 * HOUR_MS;
 	const moonEnd = endMs + 72 * HOUR_MS;
 	const stepsH = Math.floor((moonEnd - moonStart) / HOUR_MS) + 1;
@@ -158,7 +162,7 @@ export async function computeCalendar(swe, {
 				const c2 = curr.get(id2);
 				const prevDiff = getShortestDiff(p1.lon, p2.lon);
 				const currDiff = getShortestDiff(c1.lon, c2.lon);
-				for (const asp of MAJOR_ASPECTS) {
+				for (const asp of aspectList) {
 					if (!aspectCrossed(p1.lon, p2.lon, c1.lon, c2.lon, asp.angle)) continue;
 					if (Math.abs(prevDiff - asp.angle) > asp.orb && Math.abs(currDiff - asp.angle) > asp.orb) continue;
 					const exact = findExactAspect(id1, id2, asp.angle, tPrev, tCurr);
@@ -211,7 +215,7 @@ export async function computeCalendar(swe, {
 			currPlanets.set(id, plon);
 			const prevDiff = getShortestDiff(prevMoon, prevPlanets.get(id));
 			const currDiff = getShortestDiff(moon, plon);
-			for (const asp of MAJOR_ASPECTS) {
+			for (const asp of aspectList) {
 				if (!aspectCrossed(prevMoon, prevPlanets.get(id), moon, plon, asp.angle)) continue;
 				if (Math.abs(prevDiff - asp.angle) > asp.orb && Math.abs(currDiff - asp.angle) > asp.orb) continue;
 				const exact = findExactAspect(1, id, asp.angle, tPrev, tCurr);
@@ -287,12 +291,12 @@ export async function computeCalendar(swe, {
 /** Год целиком с кэшем на страницу: month/start/end — выборка из года. */
 export function createCalendarClient(swe) {
 	const cache = new Map();
-	return async function getCalendar({ year, month = 0, start = null, end = null, sign = null, timeZone = 'UTC' }) {
-		const key = `${year}|${timeZone}`;
+	return async function getCalendar({ year, month = 0, start = null, end = null, sign = null, timeZone = 'UTC', orbMap = null }) {
+		const key = `${year}|${timeZone}|${orbMap ? JSON.stringify(orbMap) : ''}`;
 		if (!cache.has(key)) {
 			const startMs = Date.UTC(year, 0, 1) - 24 * HOUR_MS;
 			const endMs = Date.UTC(year, 11, 31, 23, 59) + 24 * HOUR_MS;
-			cache.set(key, await computeCalendar(swe, { startMs, endMs, timeZone }));
+			cache.set(key, await computeCalendar(swe, { startMs, endMs, timeZone, orbMap }));
 		}
 		let events = cache.get(key);
 		if (start && end) {
