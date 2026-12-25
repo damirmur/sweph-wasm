@@ -13,9 +13,24 @@
  * Единицы: jd — юлианская дата UT, шаг — сутки, долготы/скорости — градусы.
  */
 
+/** Биты эфемерид в фактических флагах swe_calc_ut (как в swephexp.h). */
+export const SEFLG_SWIEPH = 2;
+export const SEFLG_MOSEPH = 4;
+export const SEFLG_JPLEPH = 1;
+export const SEFLG_EPHMASK = SEFLG_SWIEPH | SEFLG_MOSEPH | SEFLG_JPLEPH;
+
+/** Режим по фактическим флагам из C: swieph / moseph / mixed / none. */
+export function epheModeFromFlags(flags) {
+	const bits = (Number(flags) || 0) & SEFLG_EPHMASK;
+	if (bits === SEFLG_SWIEPH) return 'swieph';
+	if (bits === SEFLG_MOSEPH) return 'moseph';
+	if (bits === (SEFLG_SWIEPH | SEFLG_MOSEPH)) return 'mixed';
+	if (bits === SEFLG_JPLEPH) return 'jpleph';
+	return 'none';
+}
+
 /** Идентификаторы планет Swiss Ephemeris (совпадают с pkg/astro). */
-export const PLANETS = Object.freeze({
-	sun: 0,
+export const PLANETS = Object.freeze({	sun: 0,
 	moon: 1,
 	mercury: 2,
 	venus: 3,
@@ -37,6 +52,45 @@ export const DEFAULT_PLANETS = Object.freeze([
 ]);
 
 const HOURS_PER_DAY = 24;
+
+// Уступка событийному циклу между пачками расчёта: нужна для прогресса и
+// отмены. setTimeout(0) в фоновой вкладке Chromium тротлится до ~1 с на
+// вызов, из-за чего длинный период считался бы в разы дольше; scheduler.yield
+// и MessageChannel этого ограничения не имеют.
+const yieldWaiters = new Map();
+let yieldSeq = 0;
+let yieldChannel = null;
+
+function yieldToUI() {
+	// В worker и Node нет window: там setTimeout(0) не троттлится фоновой
+	// вкладкой и надёжно отдаёт очередь сообщениям cancel; в главном потоке
+	// браузера используем scheduler.yield/MessageChannel (setTimeout в
+	// фоновой вкладке Chromium растягивается до ~1 с).
+	if (typeof window === 'undefined') {
+		return new Promise((resolve) => setTimeout(resolve, 0));
+	}
+	if (typeof globalThis.scheduler === 'object' && typeof globalThis.scheduler.yield === 'function') {
+		return globalThis.scheduler.yield();
+	}
+	if (typeof MessageChannel !== 'function') {
+		return new Promise((resolve) => setTimeout(resolve, 0));
+	}
+	if (!yieldChannel) {
+		yieldChannel = new MessageChannel();
+		yieldChannel.port1.onmessage = (e) => {
+			const resolve = yieldWaiters.get(e.data);
+			if (resolve) {
+				yieldWaiters.delete(e.data);
+				resolve();
+			}
+		};
+	}
+	const id = ++yieldSeq;
+	return new Promise((resolve) => {
+		yieldWaiters.set(id, resolve);
+		yieldChannel.port2.postMessage(id);
+	});
+}
 
 /** Пишет C-строку в память модуля, возвращает указатель (освобождать вручную). */
 function writeCString(mod, value) {
@@ -60,7 +114,9 @@ function readCString(mod, ptr, maxLen = 256) {
  * @param {{ephePath?: string, chunkSteps?: number}} [opts]
  */
 export async function createSweph(factory, opts = {}) {
-	const mod = await factory(opts.moduleOptions ?? {});
+	// Копия опций: Emscripten дописывает в переданный объект Module/HEAPU8 и
+	// при повторном использовании одного объекта два модуля стали бы одним.
+	const mod = await factory({ ...(opts.moduleOptions ?? {}) });
 	const ephePath = opts.ephePath ?? '/ephe';
 	const defaultChunk = opts.chunkSteps ?? 64;
 
@@ -72,6 +128,118 @@ export async function createSweph(factory, opts = {}) {
 	mod._astro_version(versionPtr);
 	const version = readCString(mod, versionPtr);
 	mod._free(versionPtr);
+
+	// Состояние эфемерид и шов инъекции. Счётчик activeCalcs держит период
+	// целиком (включая паузы между пачками): файлы .se1 пишутся в MEMFS только
+	// когда ни один расчёт не идёт, иначе один расчёт смешал бы Moshier и .se1.
+	const installed = new Set();
+	let activeCalcs = 0;
+	let idleWaiters = [];
+	let pendingInstall = Promise.resolve();
+	let lastFlags = 0;
+
+	function beginCalc() {
+		activeCalcs++;
+	}
+	function endCalc() {
+		activeCalcs--;
+		if (activeCalcs === 0 && idleWaiters.length) {
+			const list = idleWaiters;
+			idleWaiters = [];
+			list.forEach((resolve) => resolve());
+		}
+	}
+	function waitIdle() {
+		if (activeCalcs === 0) return Promise.resolve();
+		return new Promise((resolve) => idleWaiters.push(resolve));
+	}
+	function readLastFlags() {
+		return (mod._astro_last_flags ? mod._astro_last_flags() : 0) >>> 0;
+	}
+	function setLastFlags(flags) {
+		lastFlags = (flags >>> 0) & 0xffffffff;
+		return lastFlags;
+	}
+	function markFlags(flags) {
+		return setLastFlags(flags);
+	}
+
+	function ephePathFor(name) {
+		const clean = String(name).replace(/^.*[\\/]/, '');
+		if (!clean || clean === '.' || clean === '..' || clean.includes('..')) {
+			throw new Error('installEphemeris: некорректное имя файла ' + name);
+		}
+		return ephePath.replace(/\/+$/, '') + '/' + clean;
+	}
+
+	function writeEpheSync(name, data) {
+		const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+		const path = ephePathFor(name);
+		const pathPtr = writeCString(mod, path);
+		const dataPtr = mod._malloc(bytes.byteLength || 1);
+		let rc = -1;
+		try {
+			if (bytes.byteLength) mod.HEAPU8.set(bytes, dataPtr);
+			rc = mod._astro_write_ephe(pathPtr, dataPtr, bytes.byteLength);
+		} finally {
+			mod._free(dataPtr);
+			mod._free(pathPtr);
+		}
+		if (rc !== 0) throw new Error('installEphemeris: не удалось записать ' + name + ' (код ' + rc + ')');
+		return path;
+	}
+
+	function removeEpheSync(name) {
+		try {
+			const pathPtr = writeCString(mod, ephePathFor(name));
+			try { mod._astro_remove_ephe(pathPtr); } finally { mod._free(pathPtr); }
+		} catch (e) { /* откат не должен маскировать исходную ошибку */ }
+	}
+
+	function normalizeEpheFiles(files) {
+		const entries = [];
+		if (!files) return entries;
+		if (Array.isArray(files)) {
+			for (const item of files) {
+				if (!item || typeof item !== 'object' || !item.name) {
+					throw new Error('installEphemeris: ожидается { name, data }');
+				}
+				entries.push([item.name, item.data ?? item.bytes]);
+			}
+			return entries;
+		}
+		for (const [name, data] of Object.entries(files)) entries.push([name, data]);
+		return entries;
+	}
+
+	/**
+	 * Установка эфемерид в MEMFS между расчётами. Пишет файлы синхронно после
+	 * ожидания, пока завершатся все начатые расчёты (period держит счётчик до
+	 * последней пачки). Возвращает имена установленных файлов.
+	 */
+	function installEphemeris(files) {
+		const entries = normalizeEpheFiles(files);
+		if (!entries.length) return Promise.resolve([]);
+		const job = pendingInstall.then(async () => {
+			// Цикл, а не один waitIdle: между разрешением ожидания и этой
+			// микрозадачей мог стартовать новый период (activeCalcs снова > 0).
+			while (activeCalcs > 0) await waitIdle();
+			const written = [];
+			try {
+				for (const [name, data] of entries) {
+					writeEpheSync(name, data);
+					written.push(String(name).replace(/^.*[\\/]/, ''));
+				}
+				for (const name of written) installed.add(name);
+				return written;
+			} catch (err) {
+				for (const name of written) removeEpheSync(name);
+				throw err;
+			}
+		});
+		pendingInstall = job.catch(() => {});
+		return job;
+	}
 
 	/** UTC → юлианская дата UT (leap seconds считает сам SE). */
 	function utcToJd({ year, month, day, hour = 0, minute = 0, second = 0 }) {
@@ -108,12 +276,18 @@ export async function createSweph(factory, opts = {}) {
 	/** Позиция одной планеты на моменте jd (без домов). */
 	function position(jd, id, flag = 0) {
 		mod.HEAP32[posIdsPtr >> 2] = id;
-		const r = mod._astro_positions(jd, posIdsPtr, 1, flag, posLonPtr, posLatPtr, posSpeedPtr);
+		beginCalc();
+		let r;
+		try {
+			r = mod._astro_positions(jd, posIdsPtr, 1, flag, posLonPtr, posLatPtr, posSpeedPtr);
+			markFlags(readLastFlags());
+		} finally { endCalc(); }
 		if (r < 0) throw new Error('astro_positions: код ' + r);
 		return {
 			lon: mod.HEAPF64[posLonPtr >> 3],
 			lat: mod.HEAPF64[posLatPtr >> 3],
 			speed: mod.HEAPF64[posSpeedPtr >> 3],
+			flags: lastFlags,
 		};
 	}
 
@@ -139,15 +313,21 @@ export async function createSweph(factory, opts = {}) {
 		const idsBase = posManyIdsPtr >> 2;
 		const heap32 = mod.HEAP32;
 		for (let i = 0; i < n; i++) heap32[idsBase + i] = ids[i];
-		const r = mod._astro_positions(jd, posManyIdsPtr, n, flag, posManyLonPtr, posManyLatPtr, posManySpeedPtr);
+		beginCalc();
+		let r;
+		try {
+			r = mod._astro_positions(jd, posManyIdsPtr, n, flag, posManyLonPtr, posManyLatPtr, posManySpeedPtr);
+			markFlags(readLastFlags());
+		} finally { endCalc(); }
 		if (r < 0) throw new Error('astro_positions: код ' + r);
 		const heap64 = mod.HEAPF64;
-		const lonBase = posManyLonPtr >> 3;
-		const speedBase = posManySpeedPtr >> 3;
+		const lonBase = posManyLonPtr >>> 3;
+		const speedBase = posManySpeedPtr >>> 3;
 		for (let i = 0; i < n; i++) {
 			lonOut[offset + i] = heap64[lonBase + i];
 			speedOut[offset + i] = heap64[speedBase + i];
 		}
+		return lastFlags;
 	}
 
 	/**
@@ -164,19 +344,22 @@ export async function createSweph(factory, opts = {}) {
 		const lonPtr = mod._malloc(n * 8);
 		const latPtr = mod._malloc(n * 8);
 		const speedPtr = mod._malloc(n * 8);
+		beginCalc();
 		try {
 			mod.HEAPF64.set(jdArr, jdPtr >> 3);
 			mod.HEAP32.set(idsArr instanceof Int32Array ? idsArr : Int32Array.from(idsArr), idsPtr >> 2);
 			const r = mod._astro_positions_series(jdPtr, idsPtr, n, flag, lonPtr, latPtr, speedPtr);
+			markFlags(readLastFlags());
 			if (r < 0) throw new Error('astro_positions_series: код ' + (-r));
 			const copy = (ptr) => mod.HEAPF64.slice(ptr >> 3, (ptr >> 3) + n);
-			return { lon: copy(lonPtr), lat: copy(latPtr), speed: copy(speedPtr) };
+			return { lon: copy(lonPtr), lat: copy(latPtr), speed: copy(speedPtr), flags: lastFlags };
 		} finally {
 			mod._free(jdPtr);
 			mod._free(idsPtr);
 			mod._free(lonPtr);
 			mod._free(latPtr);
 			mod._free(speedPtr);
+			endCalc();
 		}
 	}
 
@@ -197,10 +380,12 @@ export async function createSweph(factory, opts = {}) {
 		const latPtr = mod._malloc(n * 8);
 		const speedPtr = mod._malloc(n * 8);
 		const housePtr = mod._malloc(n * 4);
+		beginCalc();
 		try {
 			mod.HEAP32.set(Int32Array.from(ids), idsPtr >> 2);
 			const code = typeof hsys === 'string' ? hsys.charCodeAt(0) : hsys;
 			const r = mod._astro_natal(jd, lat, lon, code, idsPtr, n, cuspsPtr, ascmcPtr, lonPtr, latPtr, speedPtr, housePtr);
+			markFlags(readLastFlags());
 			if (r !== 0) throw new Error('astro_natal: код ' + r);
 			const lonView = mod.HEAPF64;
 			const houseView = mod.HEAP32;
@@ -215,6 +400,7 @@ export async function createSweph(factory, opts = {}) {
 				cusps: lonView.slice(cuspsPtr >> 3, (cuspsPtr >> 3) + 13),
 				ascmc: lonView.slice(ascmcPtr >> 3, (ascmcPtr >> 3) + 10),
 				planets: points,
+				flags: lastFlags,
 			};
 		} finally {
 			mod._free(cuspsPtr);
@@ -224,6 +410,7 @@ export async function createSweph(factory, opts = {}) {
 			mod._free(latPtr);
 			mod._free(speedPtr);
 			mod._free(housePtr);
+			endCalc();
 		}
 	}
 
@@ -255,6 +442,8 @@ export async function createSweph(factory, opts = {}) {
 
 		const idsPtr = mod._malloc(nIds * 4);
 		mod.HEAP32.set(Int32Array.from(ids), idsPtr >> 2);
+		let flags = 0;
+		beginCalc();
 
 		try {
 			for (let offset = 0; offset < steps; offset += chunkSteps) {
@@ -273,6 +462,7 @@ export async function createSweph(factory, opts = {}) {
 						startJd + offset * stepDays, stepDays, n,
 						idsPtr, nIds, flag, lonPtr, latPtr, speedPtr,
 					);
+					flags |= readLastFlags();
 					if (r < 0) throw new Error('astro_period: сбой на элементе ' + (-r));
 					lon.set(mod.HEAPF64.slice(lonPtr >> 3, (lonPtr >> 3) + size), offset * nIds);
 					lat.set(mod.HEAPF64.slice(latPtr >> 3, (latPtr >> 3) + size), offset * nIds);
@@ -285,14 +475,41 @@ export async function createSweph(factory, opts = {}) {
 				onProgress?.({ done: offset + n, total: steps });
 				// Уступаем событийному циклу, чтобы воркер успел принять 'cancel'
 				// и UI — прогресс. Без signal не уступаем: это чистый замер.
-				if (signal) await new Promise((resolve) => setTimeout(resolve, 0));
+				if (signal) await yieldToUI();
 			}
 		} finally {
 			mod._free(idsPtr);
+			endCalc();
 		}
 
-		return { lon, lat, speed, steps, planets: ids };
+		setLastFlags(flags);
+		return { lon, lat, speed, steps, planets: ids, flags: lastFlags };
 	}
 
-	return { version, utcToJd, houses, position, positions, positionsSeries, housePos, natal, period, hoursPerDay: HOURS_PER_DAY };
+	const api = {
+		version, utcToJd, houses, position, positions, positionsSeries, housePos, natal, period,
+		hoursPerDay: HOURS_PER_DAY,
+		installEphemeris,
+		removeEphemeris(name) {
+			const clean = String(name).replace(/^.*[\\/]/, '');
+			removeEpheSync(clean);
+			installed.delete(clean);
+		},
+		hasEphemeris(name) {
+			return installed.has(String(name).replace(/^.*[\\/]/, ''));
+		},
+		get installedEphemeris() {
+			return Array.from(installed);
+		},
+		get lastFlags() {
+			return lastFlags;
+		},
+		get lastMode() {
+			return epheModeFromFlags(lastFlags);
+		},
+		get activeCalculations() {
+			return activeCalcs;
+		},
+	};
+	return api;
 }

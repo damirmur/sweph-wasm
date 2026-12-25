@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import createModule from '../dist/sweph.mjs';
 import { createSweph } from '../src/sweph.js';
+import { installEphe } from './ephe.mjs';
 import { computeNatal, computeSynastry, computeNatalPeriod, jdFromMs } from '../src/astro.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -27,6 +28,7 @@ const swe = await createSweph(createModule, {
 	ephePath: '/ephe',
 	moduleOptions: { locateFile: (p) => path.join(root, 'dist', p) },
 });
+await installEphe(swe);
 
 function load(name) {
 	const file = path.join(goldenDir, name + '.json');

@@ -8,8 +8,11 @@
  * Единицы: jd — юлианская дата UT, шаг — сутки (дробные допустимы),
  * долготы/широты — градусы, скорость — градусы в сутки.
  */
+#include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "swephexp.h"
 
@@ -19,10 +22,98 @@ static int calc_flags(int32_t flags) {
 	return flags ? (int)flags : (SEFLG_SWIEPH | SEFLG_SPEED);
 }
 
+/* Фактические флаги последнего вызова расчёта: swe_calc_ut возвращает маску,
+ * где эфемеридный бит (SWIEPH/MOSEPH) — тот, что реально использован. Если
+ * в одной пачке часть планет ушла на Moshier, в маске будут оба бита. */
+static int32_t g_last_flags = 0;
+
+int32_t astro_last_flags(void) {
+	return g_last_flags;
+}
+
+/* Средний узел и Лилит (SE_MEAN_NODE, SE_MEAN_APOG) считаются по
+ * аналитическим формулам без файлов .se1 и сохраняют запрошенный бит
+ * SWIEPH даже при отсутствии эфемерид. В фактический режим расчёта их
+ * флаги не включаем: иначе маска выглядела бы «mixed». */
+static int ephe_flag_relevant(int32_t id) {
+	/* id < 0 — служебные тела вроде SE_ECL_NUT (-1): наклон эклиптики не
+	 * зависит от файлов .se1, но swe_calc_ut возвращает для них запрошенный
+	 * бит SWIEPH и портит фактическую маску (computeSynastry зовёт id=-1). */
+	return id >= 0 && id != SE_MEAN_NODE && id != SE_MEAN_APOG;
+}
+
+/* Не затирать прежнюю фактическую маску, если в вызове не было ни одного
+ * эфемеридно-зависимого тела (например, вычисление наклона SE_ECL_NUT). */
+static void remember_flags(int32_t seen) {
+	if (seen) g_last_flags = seen;
+}
+
 /* astro_init — задать путь к файлам эфемерид в виртуальной ФС Emscripten.
- * В браузере это "/ephe" (каталог из --preload-file), в нативном CLI — обычный. */
+ * В браузере это "/ephe" (файлы пишет astro_write_ephe), в нативном CLI — обычный. */
 void astro_init(const char *ephe_path) {
+	g_last_flags = 0;
 	swe_set_ephe_path((char *)ephe_path);
+}
+
+/* astro_write_ephe — записать файл эфемерид в ФС (MEMFS в wasm).
+ * Каталоги по пути создаются (mkdir -p). Возвращает 0 или отрицательный код.
+ * Вызывается из JS только между расчётами: во время period/positions файлы
+ * не меняются, поэтому один расчёт не смешивает Moshier и .se1. */
+int astro_write_ephe(const char *path, const void *data, int len) {
+	char parent[512];
+	char *p;
+	size_t plen;
+	FILE *f;
+	size_t written;
+	int close_rc;
+
+	if (path == NULL || path[0] != '/' || data == NULL || len < 0) {
+		return -1;
+	}
+	plen = strlen(path);
+	if (plen >= sizeof(parent)) {
+		return -2;
+	}
+	memcpy(parent, path, plen + 1);
+	p = strrchr(parent, '/');
+	if (p == NULL) {
+		return -1;
+	}
+	if (p == parent) {
+		parent[1] = '\0';
+	} else {
+		*p = '\0';
+	}
+	for (p = parent + 1; *p; p++) {
+		if (*p == '/') {
+			*p = '\0';
+			if (mkdir(parent, 0777) != 0 && errno != EEXIST) {
+				return -3;
+			}
+			*p = '/';
+		}
+	}
+	if (parent[0] && mkdir(parent, 0777) != 0 && errno != EEXIST) {
+		return -3;
+	}
+	f = fopen(path, "wb");
+	if (f == NULL) {
+		return -4;
+	}
+	written = len > 0 ? fwrite(data, 1, (size_t)len, f) : 0;
+	close_rc = fclose(f);
+	if (written != (size_t)len || close_rc != 0) {
+		remove(path);
+		return -5;
+	}
+	return 0;
+}
+
+int astro_remove_ephe(const char *path) {
+	if (path == NULL) {
+		return -1;
+	}
+	return remove(path) == 0 ? 0 : -1;
 }
 
 /* astro_utc_to_jd — UTC → юлианская дата UT (с leap seconds внутри SE).
@@ -48,6 +139,7 @@ int astro_period(double jd_start, double step_days, int n_steps,
                  const int32_t *ids, int n_ids, int32_t flags,
                  double *lon, double *lat, double *speed) {
 	int iflags = calc_flags(flags);
+	int32_t seen = 0;
 	char serr[256];
 	int step, k;
 	for (step = 0; step < n_steps; step++) {
@@ -58,7 +150,11 @@ int astro_period(double jd_start, double step_days, int n_steps,
 			serr[0] = '\0';
 			r = swe_calc_ut(jd, ids[k], iflags, xx, serr);
 			if (r < 0) {
+				remember_flags(seen);
 				return -(step * n_ids + k + 1);
+			}
+			if (ephe_flag_relevant(ids[k])) {
+				seen |= r;
 			}
 			{
 				size_t o = (size_t)step * (size_t)n_ids + (size_t)k;
@@ -68,6 +164,7 @@ int astro_period(double jd_start, double step_days, int n_steps,
 			}
 		}
 	}
+	remember_flags(seen);
 	return n_steps;
 }
 
@@ -80,6 +177,7 @@ int astro_period(double jd_start, double step_days, int n_steps,
 int astro_positions_series(const double *jd, const int32_t *ids, int n,
                            int32_t flags, double *lon, double *lat, double *speed) {
 	char serr[256];
+	int32_t seen = 0;
 	int i;
 	int iflags = calc_flags(flags);
 	for (i = 0; i < n; i++) {
@@ -88,12 +186,17 @@ int astro_positions_series(const double *jd, const int32_t *ids, int n,
 		serr[0] = '\0';
 		r = swe_calc_ut(jd[i], ids[i], iflags, xx, serr);
 		if (r < 0) {
+			remember_flags(seen);
 			return -(i + 1);
+		}
+		if (ephe_flag_relevant(ids[i])) {
+			seen |= r;
 		}
 		lon[i] = xx[0];
 		lat[i] = xx[1];
 		speed[i] = xx[3];
 	}
+	remember_flags(seen);
 	return n;
 }
 
@@ -104,6 +207,7 @@ int astro_positions_series(const double *jd, const int32_t *ids, int n,
 int astro_positions(double jd_ut, const int32_t *ids, int n_ids,
                     int32_t flags, double *lon, double *lat, double *speed) {
 	char serr[256];
+	int32_t seen = 0;
 	int k;
 	int iflags = calc_flags(flags);
 	for (k = 0; k < n_ids; k++) {
@@ -112,12 +216,17 @@ int astro_positions(double jd_ut, const int32_t *ids, int n_ids,
 		serr[0] = '\0';
 		r = swe_calc_ut(jd_ut, ids[k], iflags, xx, serr);
 		if (r < 0) {
+			remember_flags(seen);
 			return -(k + 1);
+		}
+		if (ephe_flag_relevant(ids[k])) {
+			seen |= r;
 		}
 		lon[k] = xx[0];
 		lat[k] = xx[1];
 		speed[k] = xx[3];
 	}
+	remember_flags(seen);
 	return n_ids;
 }
 
@@ -148,6 +257,7 @@ int astro_natal(double jd_ut, double geolat, double geolon, int hsys,
 	double angles[10];
 	double armc, eps[6];
 	char serr[256];
+	int32_t seen = 0;
 	int k;
 
 	serr[0] = '\0';
@@ -165,15 +275,22 @@ int astro_natal(double jd_ut, double geolat, double geolon, int hsys,
 
 	for (k = 0; k < n_ids; k++) {
 		double xx[6];
+		int32_t r;
 		serr[0] = '\0';
-		if (swe_calc_ut(jd_ut, ids[k], SEFLG_SWIEPH | SEFLG_SPEED, xx, serr) < 0) {
+		r = swe_calc_ut(jd_ut, ids[k], SEFLG_SWIEPH | SEFLG_SPEED, xx, serr);
+		if (r < 0) {
+			remember_flags(seen);
 			return -(k + 1);
+		}
+		if (ephe_flag_relevant(ids[k])) {
+			seen |= r;
 		}
 		lon[k] = xx[0];
 		lat[k] = xx[1];
 		speed[k] = xx[3];
 		house[k] = (int)swe_house_pos(armc, geolat, eps[0], hsys, xx, serr);
 	}
+	remember_flags(seen);
 	return 0;
 }
 

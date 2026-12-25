@@ -8,14 +8,18 @@ Swiss Ephemeris 2.10.03 в WebAssembly: bulk-расчёты периодов д�
 | Путь | Что |
 |---|---|
 | `third_party/swisseph/` | 9 `.c` из upstream `v2.10.3final` + `include/*.h` (не менять вручную) |
-| `src/astro_wasm.c` | C-обёртка: `astro_init`, `astro_utc_to_jd`, `astro_period`, `astro_positions`, `astro_positions_series`, `astro_house_pos`, `astro_natal`, `astro_houses`, `astro_version` |
-| `src/sweph.js` | ES-обёртка: память, пачки, прогресс, отмена, типизированные массивы |
+| `src/astro_wasm.c` | C-обёртка: `astro_init`, `astro_write_ephe`/`astro_remove_ephe` (MEMFS `/ephe`), `astro_last_flags` (фактический SWIEPH/MOSEPH из C), `astro_utc_to_jd`, `astro_period`, `astro_positions`, `astro_positions_series`, `astro_house_pos`, `astro_natal`, `astro_houses`, `astro_version` |
+| `src/sweph.js` | ES-обёртка: память, пачки, прогресс, отмена, типизированные массивы, `installEphemeris()` с барьером «между расчётами», `lastFlags`/`lastMode` |
 | `src/astro.js` | прикладной слой: натал, синастрия, natal-period, аспекты, баланс, дома, фигуры |
 | `src/patterns.js` | фигуры Джонса и конфигурации аспектов (порт `pkg/astro/patterns.go`; на страницах — classic-скрипт `window.AstroPatterns`) |
 | `src/calendar.js` | календарь: ингрессии, станции, аспекты, лунные дни, Луна без курса |
 | `web/worker.js` | Worker: `init` / `calc` / `cancel` → `ready` / `progress` / `done` / `error` |
 | `web/bench.html`, `web/bench.js` | стенд для Playwright |
 | `bench/bench.mjs` | Chromium + CPU throttling 1×/4×/6×, позиции и natal-period |
+| `bench/bench-modes.mjs` | Chromium ×1/4/6: натал, годовой период, календарь в lite/full |
+| `bench/accuracy-modes.mjs` | Точность lite/full и сдвиг дат событий vs сервер |
+| `bench/ephe.mjs` | Загрузка `sepl_18.se1` + `semo_18.se1` в node-тестах |
+| `bench/test-ephe.mjs` | Старт без data, флаг из C, lite/full, шов инъекции, seas не нужен |
 | `bench/parity.mjs` | wasm vs нативная сборка той же обёртки |
 | `bench/parity-astro.mjs` | клиентский слой vs golden-фикстуры astro3d-e2e |
 | `bench/parity-patterns.mjs` | `patterns.js` vs Go `pkg/astro/patterns.go` (JSON побайтово) |
@@ -36,8 +40,9 @@ Swiss Ephemeris 2.10.03 в WebAssembly: bulk-расчёты периодов д�
 ## Сборка и проверка
 
 ```bash
-./scripts/build-wasm.sh      # emcc, dist/sweph.{mjs,wasm,data}
+./scripts/build-wasm.sh      # emcc, dist/sweph.{mjs,wasm} (без эфемерид)
 ./scripts/build-native.sh    # gcc, dist/native/astro-bench
+node bench/test-ephe.mjs     # lite/full, флаг C, шов, без seas
 node bench/parity.mjs        # max |Δ| wasm vs native, порог 1e-9°
 node bench/parity-astro.mjs  # клиентский слой vs golden-фикстуры astro3d-e2e
 node bench/parity-patterns.mjs # фигуры Джонса/конфигурации vs Go (побайтово)
@@ -56,8 +61,11 @@ node bench/bench.mjs         # замеры в Chromium (нужен playwright)
 - Версия SE фиксируется тегом `v2.10.3final`: менять `third_party/swisseph` и
   `include/` только вместе, затем прогонять `bench/parity.mjs` — паритет с
   нативной сборкой должен остаться на уровне 1e-9°.
-- Эфемериды `.se1` в git не хранятся (данные Astrodienst, ~2 МБ); их готовит
-  `scripts/prepare-ephe.sh`.
+- Эфемериды `.se1` в git не хранятся (данные Astrodienst ~1,8 МБ); их готовит
+  `scripts/prepare-ephe.sh` (`sepl_18.se1`, `semo_18.se1`; `seas_18.se1` не
+  нужен — астероиды клиент не запрашивает). В сборку они не вшиваются:
+  `installEphemeris` пишет их в MEMFS только между расчётами (иначе период
+  мог бы смешать Moshier и SWIEPH).
 - В C-цикле никаких аллокаций и JSON: только запись в переданные массивы.
   Всё, что можно посчитать в JS (аспекты, форматирование), — не в C.
 - Между пачками `sweph.js` уступает событийный цикл только при наличии

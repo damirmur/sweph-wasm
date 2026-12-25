@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# build-wasm.sh — сборка Swiss Ephemeris в WebAssembly (ES-модуль + .wasm + .data).
+# build-wasm.sh — сборка Swiss Ephemeris в WebAssembly (ES-модуль + .wasm).
 #
 #   EMSDK_DIR=/path/to/emsdk ./scripts/build-wasm.sh
 #
-# Требует emcc (emsdk). Эфемериды кладутся в ephe/ и вшиваются в sweph.data
-# через --preload-file (2 МБ, в браузере читаются из MEMFS по /ephe).
+# Требует emcc (emsdk). Эфемериды в сборку не вшиваются: файлы .se1 качаются
+# отдельно и пишутся в MEMFS (/ephe) через astro_write_ephe. Без файлов
+# Swiss Ephemeris считает по Moshier (lite), с файлами — по SWIEPH (full).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
-
-"$root/scripts/prepare-ephe.sh"
 
 if ! command -v emcc >/dev/null 2>&1; then
 	emsdk_dir="${EMSDK_DIR:-/tmp/opencode/emsdk}"
@@ -48,8 +47,7 @@ emcc -O3 \
 	-sINITIAL_MEMORY=67108864 \
 	-sSTACK_SIZE=1048576 \
 	-sFORCE_FILESYSTEM=1 \
-	-sEXPORTED_FUNCTIONS=_astro_init,_astro_utc_to_jd,_astro_period,_astro_positions,_astro_positions_series,_astro_house_pos,_astro_natal,_astro_houses,_astro_version,_malloc,_free \
-	-sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF64,HEAP32 \
-	--preload-file ephe@/ephe
+	-sEXPORTED_FUNCTIONS=_astro_init,_astro_utc_to_jd,_astro_period,_astro_positions,_astro_positions_series,_astro_house_pos,_astro_natal,_astro_houses,_astro_version,_astro_write_ephe,_astro_remove_ephe,_astro_last_flags,_malloc,_free \
+	-sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF64,HEAP32
 
-ls -lh dist/sweph.mjs dist/sweph.wasm dist/sweph.data 2>/dev/null || ls -lh dist/
+ls -lh dist/sweph.mjs dist/sweph.wasm

@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import createModule from '../dist/sweph.mjs';
 import { createSweph } from '../src/sweph.js';
+import { installEphe } from './ephe.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const server = (process.env.ASTRO_URL || 'http://127.0.0.1:8084').replace(/\/+$/, '');
@@ -23,6 +24,7 @@ const swe = await createSweph(createModule, {
 	ephePath: '/ephe',
 	moduleOptions: { locateFile: (p) => path.join(root, 'dist', p) },
 });
+await installEphe(swe);
 
 const fmt = (ms) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 const jdOf = (ms) => {
@@ -85,7 +87,9 @@ for (const c of cases) {
 	}
 	worst = Math.max(worst, max);
 	console.log(JSON.stringify({ case: c.name, slices: steps, planets: ids.length, maxAbsDiff: max }, null, 2));
-	if (max > 1e-6) throw new Error(`${c.name}: расхождение ${max}° (${at})`);
+	// Ответ /api/v1/period округляет долготы до 4 знаков (0,00005° на крайнем
+	// значении), поэтому к допуску wasm↔SWIEPH добавляем половину шага 1e-4.
+	if (max > 5.1e-5) throw new Error(`${c.name}: расхождение ${max}° (${at})`);
 }
 
 if (!Number.isFinite(worst)) throw new Error('нет данных для сравнения');

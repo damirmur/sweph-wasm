@@ -11,6 +11,7 @@
 import path from 'node:path';
 import createModule from '../dist/sweph.mjs';
 import { createSweph } from '../src/sweph.js';
+import { installEphe } from './ephe.mjs';
 import {
 	computeNatalPeriod, computePeriodChunk, periodContext,
 	scanPeriod, resolveExactTasks, sortPeriodEvents, jdFromMs,
@@ -20,6 +21,7 @@ const swe = await createSweph(createModule, {
 	ephePath: '/ephe',
 	moduleOptions: { locateFile: (p) => path.join(process.cwd(), 'dist', p) },
 });
+await installEphe(swe);
 
 const years = Number(process.env.YEARS || 3);
 const stepHours = Number(process.env.STEP_HOURS || 24);
