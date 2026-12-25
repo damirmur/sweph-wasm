@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# prepare-ephe.sh — файлы эфемерид для wasm (sepl/semo/seas, 1800–2399, ~2 МБ).
+# prepare-ephe.sh — файлы эфемерид для тестов/замеров (sepl/semo, 1800–2399, ~1,8 МБ).
 #
 # Берём локальную копию (общий каталог с astro-core), иначе качаем с astro.com.
 # Каталог ephe/ в git не хранится: это данные Astrodienst, а не наш код.
@@ -8,7 +8,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dst="$root/ephe"
 src="${EPHE_SRC:-/home/dmyr/app/data/ephe}"
-files=(sepl_18.se1 semo_18.se1 seas_18.se1)
+files=(sepl_18.se1 semo_18.se1)
 
 mkdir -p "$dst"
 for f in "${files[@]}"; do

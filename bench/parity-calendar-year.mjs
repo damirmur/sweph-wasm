@@ -1,6 +1,7 @@
 import path from 'node:path';
 import createModule from '../dist/sweph.mjs';
 import { createSweph } from '../src/sweph.js';
+import { installEphe } from './ephe.mjs';
 import { computeCalendar } from '../src/calendar.js';
 
 const year = Number(process.env.YEAR || 2030);
@@ -8,6 +9,7 @@ const swe = await createSweph(createModule, {
 	ephePath: '/ephe',
 	moduleOptions: { locateFile: (p) => path.join(process.cwd(), 'dist', p) },
 });
+await installEphe(swe);
 
 const t0 = performance.now();
 const got = await computeCalendar(swe, {

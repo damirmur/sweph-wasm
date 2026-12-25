@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import createModule from '../dist/sweph.mjs';
 import { createSweph, DEFAULT_PLANETS } from '../src/sweph.js';
+import { installEphe } from './ephe.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const native = path.join(root, 'dist/native/astro-bench');
@@ -20,6 +21,7 @@ const swe = await createSweph(createModule, {
 	ephePath: '/ephe',
 	moduleOptions: { locateFile: (p) => path.join(root, 'dist', p) },
 });
+await installEphe(swe);
 const startJd = swe.utcToJd({ year: 1990, month: 1, day: 1 });
 const steps = 400;
 const stepDays = 1;

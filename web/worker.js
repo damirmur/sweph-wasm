@@ -14,7 +14,16 @@ let swe = null;
 const jobs = new Map();
 
 async function ensure() {
-	if (!swe) swe = await createSweph(createModule, { ephePath: '/ephe', moduleOptions: { locateFile: (p) => '/dist/' + p } });
+	if (swe) return swe;
+	const s = await createSweph(createModule, { ephePath: '/ephe', moduleOptions: { locateFile: (p) => '/dist/' + p } });
+	const files = {};
+	await Promise.all(['sepl_18.se1', 'semo_18.se1'].map(async (name) => {
+		const r = await fetch('/ephe/' + name);
+		if (!r.ok) throw new Error('ephe ' + name + ': ' + r.status);
+		files[name] = await r.arrayBuffer();
+	}));
+	await s.installEphemeris(files);
+	swe = s;
 	return swe;
 }
 

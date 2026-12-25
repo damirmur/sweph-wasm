@@ -20,7 +20,7 @@ Authors: Dieter Koch and Alois Treindl.
 - Условия двойного лицензирования: `third_party/swisseph/LICENSE`
 - Выбранная лицензия: **AGPL-3.0** (`third_party/swisseph/agpl-3.0.txt`)
 
-Файлы эфемерид (`sepl_18.se1`, `semo_18.se1`, `seas_18.se1`) — данные
+Файлы эфемерид (`sepl_18.se1`, `semo_18.se1`; `seas_18.se1` не используется) — данные
 Astrodienst, распространяются на тех же условиях. В репозитории не хранятся:
 `scripts/prepare-ephe.sh` копирует их из `/home/dmyr/app/data/ephe` или качает
 с <https://www.astro.com/ftp/swisseph/ephe/>.

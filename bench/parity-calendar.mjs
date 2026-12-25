@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import createModule from '../dist/sweph.mjs';
 import { createSweph } from '../src/sweph.js';
+import { installEphe } from './ephe.mjs';
 import { computeCalendar } from '../src/calendar.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -23,6 +24,7 @@ const swe = await createSweph(createModule, {
 	ephePath: '/ephe',
 	moduleOptions: { locateFile: (p) => path.join(root, 'dist', p) },
 });
+await installEphe(swe);
 
 const startMs = Date.UTC(2026, 10, 1) - 24 * 3600 * 1000;
 const endMs = Date.UTC(2026, 11, 1) + 24 * 3600 * 1000;

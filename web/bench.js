@@ -4,15 +4,45 @@
  */
 import createModule from '../dist/sweph.mjs';
 import { createSweph, DEFAULT_PLANETS } from '../src/sweph.js';
-import { computeNatalPeriod, jdFromMs } from '../src/astro.js';
+import { computeNatal, computeNatalPeriod, jdFromMs } from '../src/astro.js';
+import { createCalendarClient } from '../src/calendar.js';
 
-let swePromise = null;
-function swe() {
-	// locateFile обязателен: по умолчанию emscripten ищет .wasm/.data рядом
-	// со страницей (/web/), а они лежат в /dist/.
-	if (!swePromise) swePromise = createSweph(createModule, { ephePath: '/ephe', moduleOptions: { locateFile: (p) => '/dist/' + p } });
-	return swePromise;
+const EPHE_FILES = ['sepl_18.se1', 'semo_18.se1'];
+let epheFilesPromise = null;
+function epheFiles() {
+	if (!epheFilesPromise) {
+		epheFilesPromise = Promise.all(EPHE_FILES.map(async (name) => {
+			const r = await fetch('/ephe/' + name);
+			if (!r.ok) throw new Error('ephe ' + name + ': ' + r.status);
+			return [name, await r.arrayBuffer()];
+		})).then((entries) => Object.fromEntries(entries)).catch((err) => {
+			epheFilesPromise = null;
+			throw err;
+		});
+	}
+	return epheFilesPromise;
 }
+
+const engines = new Map();
+function engine(mode = 'full') {
+	if (!engines.has(mode)) {
+		// locateFile обязателен: по умолчанию emscripten ищет .wasm рядом
+		// со страницей (/web/), а он лежит в /dist/.
+		const p = createSweph(createModule, {
+			ephePath: '/ephe', moduleOptions: { locateFile: (f) => '/dist/' + f },
+		}).then(async (swe) => {
+			if (mode === 'full') await swe.installEphemeris(await epheFiles());
+			return swe;
+		}).catch((err) => {
+			engines.delete(mode);
+			throw err;
+		});
+		engines.set(mode, p);
+	}
+	return engines.get(mode);
+}
+function swe() { return engine('full'); }
+function sweLite() { return engine('lite'); }
 
 function median(values) {
 	const a = [...values].sort((x, y) => x - y);
@@ -130,6 +160,58 @@ window.runNatalPeriodBench = async ({ years = 1, stepHours = 24, maxOrb = 1, pla
 		refine,
 		version: s.version,
 	};
+};
+
+/**
+ * Замер сценария в выбранном режиме эфемерид:
+ *   scenario: 'natal' | 'period' | 'calendar'; mode: 'lite' (Moshier) | 'full' (SWIEPH).
+ * Возвращает медиану мс (кроме календаря — один прогон, год 2030) и число событий.
+ */
+window.runModeBench = async ({ scenario = 'natal', mode = 'full', years = 1, refine = 'newton', repeats = 1 } = {}) => {
+	const s = mode === 'full' ? await swe() : await sweLite();
+	const natalMs = Date.UTC(1990, 4, 15, 11, 30);
+	if (scenario === 'natal') {
+		const runs = [];
+		let chart = null;
+		for (let i = 0; i < Math.max(1, repeats); i++) {
+			const t0 = performance.now();
+			chart = computeNatal(s, { jd: jdFromMs(s, natalMs), lat: 55.75, lon: 37.61 });
+			runs.push(performance.now() - t0);
+		}
+		return {
+			scenario, mode, repeats: Math.max(1, repeats), runs,
+			ms: median(runs), flags: s.lastFlags, modeFromC: s.lastMode,
+			moonLon: chart.planets[1].lon, events: 0, version: s.version,
+		};
+	}
+	if (scenario === 'period') {
+		const startMs = Date.UTC(2026, 0, 1);
+		const endMs = Date.UTC(2026, 11, 31, 23, 59);
+		const t0 = performance.now();
+		const res = await computeNatalPeriod(s, {
+			natal: { jd: jdFromMs(s, natalMs), lat: 55.75, lon: 37.61 },
+			startJd: jdFromMs(s, startMs), endJd: jdFromMs(s, endMs),
+			startMs, stepHours: 24, maxOrb: 1,
+			transitPlanets: DEFAULT_PLANETS, refine,
+		});
+		const ms = performance.now() - t0;
+		return {
+			scenario, mode, years, refine, ms, events: res.aspects.length,
+			flags: res.flags ?? s.lastFlags, modeFromC: s.lastMode, version: s.version,
+		};
+	}
+	if (scenario === 'calendar') {
+		const year = 2030;
+		const getCalendar = createCalendarClient(s);
+		const t0 = performance.now();
+		const events = await getCalendar({ year, month: 0, timeZone: 'UTC' });
+		const ms = performance.now() - t0;
+		return {
+			scenario, mode, year, ms, events: events.length,
+			flags: s.lastFlags, modeFromC: s.lastMode, version: s.version,
+		};
+	}
+	throw new Error('неизвестный сценарий ' + scenario);
 };
 
 window.benchReady = true;
