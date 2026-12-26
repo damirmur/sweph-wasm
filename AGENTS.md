@@ -8,11 +8,11 @@ Swiss Ephemeris 2.10.03 в WebAssembly: bulk-расчёты периодов д�
 | Путь | Что |
 |---|---|
 | `third_party/swisseph/` | 9 `.c` из upstream `v2.10.3final` + `include/*.h` (не менять вручную) |
-| `src/astro_wasm.c` | C-обёртка: `astro_init`, `astro_write_ephe`/`astro_remove_ephe` (MEMFS `/ephe`), `astro_last_flags` (фактический SWIEPH/MOSEPH из C), `astro_utc_to_jd`, `astro_period`, `astro_positions`, `astro_positions_series`, `astro_house_pos`, `astro_natal`, `astro_houses`, `astro_version` |
+| `src/astro_wasm.c` | C-обёртка: `astro_init`, `astro_write_ephe`/`astro_remove_ephe` (MEMFS `/ephe`), `astro_last_flags` (фактический SWIEPH/MOSEPH из C), `astro_utc_to_jd`, `astro_period`, `astro_positions`, `astro_positions_series`, `astro_house_pos`, `astro_natal`, `astro_houses`, `astro_eclipse`, `astro_version` |
 | `src/sweph.js` | ES-обёртка: память, пачки, прогресс, отмена, типизированные массивы, `installEphemeris()` с барьером «между расчётами», `lastFlags`/`lastMode` |
 | `src/astro.js` | прикладной слой: натал, синастрия, natal-period, аспекты, баланс, дома, фигуры |
 | `src/patterns.js` | фигуры Джонса и конфигурации аспектов (порт `pkg/astro/patterns.go`; на страницах — classic-скрипт `window.AstroPatterns`) |
-| `src/calendar.js` | календарь: ингрессии, станции, аспекты, лунные дни, Луна без курса |
+| `src/calendar.js` | календарь: ингрессии, станции, аспекты, лунные дни, Луна без курса, затмения `eclS/eclL` |
 | `web/worker.js` | Worker: `init` / `calc` / `cancel` → `ready` / `progress` / `done` / `error` |
 | `web/bench.html`, `web/bench.js` | стенд для Playwright |
 | `bench/bench.mjs` | Chromium + CPU throttling 1×/4×/6×, позиции и natal-period |
@@ -24,6 +24,7 @@ Swiss Ephemeris 2.10.03 в WebAssembly: bulk-расчёты периодов д�
 | `bench/parity-astro.mjs` | клиентский слой vs golden-фикстуры astro3d-e2e |
 | `bench/parity-patterns.mjs` | `patterns.js` vs Go `pkg/astro/patterns.go` (JSON побайтово) |
 | `bench/parity-calendar.mjs` | календарь vs golden `calendar-november` |
+| `bench/parity-eclipses.mjs` | затмения 2026–2027 против серверного `calendar/v2` |
 | `bench/parity-calendar-year.mjs` | год клиента vs сервер (2030) |
 | `bench/parity-period-chunks.mjs` | кусочный период (воркеры) vs последовательный |
 | `bench/parity-helio.mjs` | гелиоцентрический период (flag=268) vs живой astro-core |
@@ -47,6 +48,7 @@ node bench/parity.mjs        # max |Δ| wasm vs native, порог 1e-9°
 node bench/parity-astro.mjs  # клиентский слой vs golden-фикстуры astro3d-e2e
 node bench/parity-patterns.mjs # фигуры Джонса/конфигурации vs Go (побайтово)
 node bench/parity-calendar.mjs      # календарь vs golden-фикстура
+node bench/parity-eclipses.mjs      # затмения 2026–2027 vs серверный эталон
 node bench/parity-calendar-year.mjs # год клиента vs сервер
 node bench/parity-period-chunks.mjs  # кусочный период vs последовательный
 node bench/parity-helio.mjs          # гелио (flag=268) vs astro-core :8084

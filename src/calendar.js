@@ -264,6 +264,40 @@ export async function computeCalendar(swe, {
 		for (const [id, lon] of currPlanets) prevPlanets.set(id, lon);
 	}
 
+	// 3. Затмения (солнечные и лунные): вид — в Aspect, долготы Солнца и
+	// Луны — в Degrees; порядок и поля как computeEclipses в
+	// swisseph_build/pkg/astro/eclipses.go. Без eclipseNext (старый движок)
+	// пропускаем — остальной календарь всё равно считается.
+	if (typeof swe.eclipseNext === 'function') {
+		const startJd = jdFromMs(swe, startMs);
+		const endJd = jdFromMs(swe, endMs);
+		const addEclipses = (lunar) => {
+			let jd = startJd;
+			for (let i = 0; i < 64; i++) {
+				let ecl;
+				try {
+					ecl = swe.eclipseNext(lunar, jd);
+				} catch (err) {
+					break;
+				}
+				if (!ecl) break;
+				if (ecl.jd > endJd) break;
+				if (ecl.jd >= jd - 1e-9) {
+					push(ecl.ms, lunar ? 'eclL' : 'eclS', {
+						planets: ['0', '1'],
+						aspect: ecl.kind,
+						degrees: [Math.trunc(ecl.sunLon), Math.trunc(ecl.moonLon)],
+					});
+				}
+				const next = ecl.jd + 1;
+				if (next <= jd) break;
+				jd = next;
+			}
+		};
+		addEclipses(false);
+		addEclipses(true);
+	}
+
 	// Компактная форма + фильтры (как ApplyFilter для событий).
 	let list = events
 		.filter((e) => !eventTypes || eventTypes.includes(e.type))
