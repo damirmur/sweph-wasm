@@ -309,6 +309,110 @@ int astro_houses(double jd_ut, double geolat, double geolon, int hsys,
 	return r;
 }
 
+
+/* Коды видов затмений для JS: 1 total, 2 annular, 3 hybrid, 4 partial,
+ * 5 penumbral — те же строки, что в eclipseSolarKind/eclipseLunarKind
+ * (swisseph_build/pkg/astro/eclipses.go). */
+static int eclipse_kind_code(int32_t flags, int lunar) {
+	if (!lunar) {
+		if (flags & SE_ECL_TOTAL) {
+			return 1;
+		}
+		if (flags & SE_ECL_ANNULAR_TOTAL) {
+			return 3;
+		}
+		if (flags & SE_ECL_ANNULAR) {
+			return 2;
+		}
+		if (flags & SE_ECL_PARTIAL) {
+			return 4;
+		}
+		return 4;
+	}
+	if (flags & SE_ECL_TOTAL) {
+		return 1;
+	}
+	if (flags & SE_ECL_PARTIAL) {
+		return 4;
+	}
+	return 5;
+}
+
+/* JD UT → unix-ms UTC через swe_jdut1_to_utc (как jdToUTC в Go)
+ * с гражданской арифметикой дней до 1970-01-01. Секунды целые — даты
+ * событий календаря всё равно форматируются до минуты. */
+static double eclipse_utc_ms(double jd) {
+	int32_t year = 0, month = 0, day = 0, hour = 0, minute = 0;
+	double dsec = 0.0;
+	long y, m, d, era, yoe, doy, doe, days;
+	int sec;
+	swe_jdut1_to_utc(jd, SE_GREG_CAL, &year, &month, &day, &hour, &minute, &dsec);
+	if (year == 0) {
+		return 0.0;
+	}
+	y = year;
+	m = month;
+	d = day;
+	if (m <= 2) {
+		y -= 1;
+		m += 12;
+	}
+	era = (y >= 0 ? y : y - 399) / 400;
+	yoe = y - era * 400;
+	doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	days = era * 146097 + doe - 719468;
+	sec = dsec > 0 ? (int)dsec : 0;
+	return ((double)days * 86400.0 + (double)hour * 3600.0 +
+		(double)minute * 60.0 + (double)sec) * 1000.0;
+}
+
+/* astro_eclipse — ближайшее солнечное (lunar=0) или лунное (lunar=1)
+ * затмение после jd_start. out[0] — JD максимума, out[1] — долгота Солнца,
+ * out[2] — долгота Луны, out[3] — unix-ms UTC максимума.
+ * Возвращает код вида 1..5 (см. eclipse_kind_code), 0 — не найдено,
+ * отрицательное — ошибка SE. Флаги последнего расчёта не меняет: его
+ * фиксирует astro_last_flags только для планетных вызовов. */
+int astro_eclipse(int lunar, double jd_start, int32_t flags, double *out) {
+	double tret[10];
+	double xs[6];
+	double xm[6];
+	char serr[256];
+	int32_t retflag;
+	int iflag = flags ? (int)flags : SEFLG_SWIEPH;
+	int32_t r;
+	if (out == NULL) {
+		return -1;
+	}
+	serr[0] = '\0';
+	if (lunar) {
+		retflag = swe_lun_eclipse_when(jd_start, iflag, 0, tret, 0, serr);
+	} else {
+		retflag = swe_sol_eclipse_when_glob(jd_start, iflag, 0, tret, 0, serr);
+	}
+	if (retflag < 0) {
+		return (int)retflag;
+	}
+	if (tret[0] <= 0) {
+		return 0;
+	}
+	serr[0] = '\0';
+	r = swe_calc_ut(tret[0], SE_SUN, SEFLG_SWIEPH, xs, serr);
+	if (r < 0) {
+		return (int)r;
+	}
+	serr[0] = '\0';
+	r = swe_calc_ut(tret[0], SE_MOON, SEFLG_SWIEPH, xm, serr);
+	if (r < 0) {
+		return (int)r;
+	}
+	out[0] = tret[0];
+	out[1] = xs[0];
+	out[2] = xm[0];
+	out[3] = eclipse_utc_ms(tret[0]);
+	return eclipse_kind_code(retflag, lunar);
+}
+
 /* astro_version — версия Swiss Ephemeris в буфер (например, "2.10.03"). */
 void astro_version(char *buf) {
 	swe_version(buf);

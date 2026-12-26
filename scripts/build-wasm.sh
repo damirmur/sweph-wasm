@@ -47,7 +47,7 @@ emcc -O3 \
 	-sINITIAL_MEMORY=67108864 \
 	-sSTACK_SIZE=1048576 \
 	-sFORCE_FILESYSTEM=1 \
-	-sEXPORTED_FUNCTIONS=_astro_init,_astro_utc_to_jd,_astro_period,_astro_positions,_astro_positions_series,_astro_house_pos,_astro_natal,_astro_houses,_astro_version,_astro_write_ephe,_astro_remove_ephe,_astro_last_flags,_malloc,_free \
+	-sEXPORTED_FUNCTIONS=_astro_init,_astro_utc_to_jd,_astro_period,_astro_positions,_astro_positions_series,_astro_house_pos,_astro_natal,_astro_houses,_astro_eclipse,_astro_version,_astro_write_ephe,_astro_remove_ephe,_astro_last_flags,_malloc,_free \
 	-sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF64,HEAP32
 
 ls -lh dist/sweph.mjs dist/sweph.wasm

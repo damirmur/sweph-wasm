@@ -29,6 +29,15 @@ export function epheModeFromFlags(flags) {
 	return 'none';
 }
 
+/** Виды затмений по коду C (см. eclipse_kind_code в astro_wasm.c). */
+export const ECLIPSE_KINDS = Object.freeze({
+	1: 'total',
+	2: 'annular',
+	3: 'hybrid',
+	4: 'partial',
+	5: 'penumbral',
+});
+
 /** Идентификаторы планет Swiss Ephemeris (совпадают с pkg/astro). */
 export const PLANETS = Object.freeze({	sun: 0,
 	moon: 1,
@@ -330,6 +339,36 @@ export async function createSweph(factory, opts = {}) {
 		return lastFlags;
 	}
 
+	// Буфер результата astro_eclipse: JD максимума, долготы Солнца и Луны,
+	// unix-ms UTC (4 double). Выделен один раз: затмений в году единицы.
+	const eclipseOutPtr = mod._malloc(4 * 8);
+
+	/**
+	 * Ближайшее затмение после jd (UT): lunar=false — солнечное, true — лунное.
+	 * Возвращает null (нет/ошибка поиска SE) или
+	 * {kind, jd, sunLon, moonLon, ms}. kind — строка из ECLIPSE_KINDS.
+	 */
+	function eclipseNext(lunar, jd, flag = 0) {
+		beginCalc();
+		let r;
+		try {
+			r = mod._astro_eclipse(lunar ? 1 : 0, jd, flag, eclipseOutPtr);
+		} finally { endCalc(); }
+		if (r < 0) throw new Error('astro_eclipse: код ' + r);
+		if (r === 0) return null;
+		const kind = ECLIPSE_KINDS[r];
+		if (!kind) throw new Error('astro_eclipse: неизвестный вид ' + r);
+		const heap = mod.HEAPF64;
+		const base = eclipseOutPtr >>> 3;
+		return {
+			kind,
+			jd: heap[base],
+			sunLon: heap[base + 1],
+			moonLon: heap[base + 2],
+			ms: heap[base + 3],
+		};
+	}
+
 	/**
 	 * Позиции для произвольного набора моментов: jdArr и idsArr одной длины,
 	 * idsArr[i] — планета для jdArr[i]. Один переход в wasm на все точки:
@@ -488,6 +527,7 @@ export async function createSweph(factory, opts = {}) {
 
 	const api = {
 		version, utcToJd, houses, position, positions, positionsSeries, housePos, natal, period,
+		eclipseNext, eclipseKinds: ECLIPSE_KINDS,
 		hoursPerDay: HOURS_PER_DAY,
 		installEphemeris,
 		removeEphemeris(name) {
